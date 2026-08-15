@@ -1,5 +1,5 @@
 [Unit]
-Description=Réseau Podman pour vLLM et Nginx
+Description=Réseau Podman pour vLLM Qwen 3.8
 
 [Network]
 NetworkName=${NETWORK_NAME}

@@ -16,12 +16,18 @@ on:
         default: ENV_QUL-OPTNC
         type: choice
         options:
+          - ENV_BETA-OPTNC
           - ENV_QUL-OPTNC          
           - ENV_PRD-OPTNC
       network_name:
         description: Override the Docker network name (optional)
         required: false
         default: ""
+      force_friday:
+        description: "Forcer le deploiement malgre le vendredi (urgence uniquement)"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   deploy:
@@ -39,6 +45,20 @@ jobs:
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
 
+      - name: Verification No-Deploy Friday
+        shell: bash
+        env:
+          FORCE_FRIDAY: ${{ inputs.force_friday }}
+        run: |
+          set -Eeuo pipefail
+          if [ "$(date +%u)" -eq 5 ] && [ "${FORCE_FRIDAY}" != "true" ]; then
+            echo "Deployment is blocked on Friday. Use force_friday only for an emergency." >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Resolve deployment names
         shell: bash
         env:
@@ -49,6 +69,8 @@ jobs:
           MAX_MODEL_LEN_VAR: ${{ vars.MAX_MODEL_LEN }}
           GPU_MEMORY_UTILIZATION_VAR: ${{ vars.GPU_MEMORY_UTILIZATION }}
           VLLM_HTTPS_HOST_PORT_VAR: ${{ vars.VLLM_HTTPS_HOST_PORT }}
+          VLLM_BIND_ADDRESS_VAR: ${{ vars.VLLM_BIND_ADDRESS }}
+          NETWORK_NAME_INPUT: ${{ inputs.network_name }}
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
           set -Eeuo pipefail
@@ -59,43 +81,28 @@ jobs:
             deploy_env_name="${TARGET_ENV}"
           fi
 
-          if [ -z "$(printf '%s' "${deploy_env_name}" | tr -d '[:space:]')" ]; then
-            echo "Missing required environment variable: ENV_NAME. Define vars.ENV_NAME in the selected GitHub environment (${TARGET_ENV})." >&2
-            exit 1
-          fi
+          network_name="${NETWORK_NAME_INPUT:-vllm-qwen38-network-${deploy_env_name}}"
+          bind_address="${VLLM_BIND_ADDRESS_VAR:-127.0.0.1}"
 
-          if [ -z "$(printf '%s' "${GPU_MEMORY_UTILIZATION_VAR:-}" | tr -d '[:space:]')" ]; then
-            echo "Missing required environment variable: GPU_MEMORY_UTILIZATION. Define vars.GPU_MEMORY_UTILIZATION in the selected GitHub environment (${TARGET_ENV})." >&2
-            exit 1
-          fi
-
-          if [ -z "$(printf '%s' "${MODEL_NAME_VAR:-}" | tr -d '[:space:]')" ]; then
-            echo "Missing required environment variable: MODEL_NAME. Define vars.MODEL_NAME in the selected GitHub environment (${TARGET_ENV})." >&2
-            exit 1
-          fi
-
-          if [ -z "$(printf '%s' "${MAX_MODEL_LEN_VAR:-}" | tr -d '[:space:]')" ]; then
-            echo "Missing required environment variable: MAX_MODEL_LEN. Define vars.MAX_MODEL_LEN in the selected GitHub environment (${TARGET_ENV})." >&2
-            exit 1
-          fi
-
-          if [ -z "$(printf '%s' "${TENSOR_PARALLEL_SIZE_VAR:-}" | tr -d '[:space:]')" ]; then
-            echo "Missing required environment variable: TENSOR_PARALLEL_SIZE. Define vars.TENSOR_PARALLEL_SIZE in the selected GitHub environment (${TARGET_ENV})." >&2
-            exit 1
-          fi
-
-          if [ -z "$(printf '%s' "${VLLM_HTTPS_HOST_PORT_VAR:-}" | tr -d '[:space:]')" ]; then
-            echo "Missing required environment variable: VLLM_HTTPS_HOST_PORT. Define vars.VLLM_HTTPS_HOST_PORT in the selected GitHub environment (${TARGET_ENV})." >&2
-            exit 1
-          fi
+          export ENV_NAME="${deploy_env_name}"
+          export NETWORK_NAME="${network_name}"
+          export MODEL_NAME="${MODEL_NAME_VAR}"
+          export TENSOR_PARALLEL_SIZE="${TENSOR_PARALLEL_SIZE_VAR}"
+          export MAX_MODEL_LEN="${MAX_MODEL_LEN_VAR}"
+          export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION_VAR}"
+          export VLLM_HTTPS_HOST_PORT="${VLLM_HTTPS_HOST_PORT_VAR}"
+          export VLLM_BIND_ADDRESS="${bind_address}"
+          bash scripts/validate-deploy-config.sh
 
           echo "DEPLOY_ENV_NAME=${deploy_env_name}" >> "$GITHUB_ENV"
           echo "DEPLOY_STACK_DIR=${REPO_NAME}-${deploy_env_name}" >> "$GITHUB_ENV"
+          echo "NETWORK_NAME=${network_name}" >> "$GITHUB_ENV"
           echo "MODEL_NAME=${MODEL_NAME_VAR}" >> "$GITHUB_ENV"
           echo "TENSOR_PARALLEL_SIZE=${TENSOR_PARALLEL_SIZE_VAR}" >> "$GITHUB_ENV"
           echo "MAX_MODEL_LEN=${MAX_MODEL_LEN_VAR}" >> "$GITHUB_ENV"
           echo "GPU_MEMORY_UTILIZATION=${GPU_MEMORY_UTILIZATION_VAR}" >> "$GITHUB_ENV"
           echo "VLLM_HTTPS_HOST_PORT=${VLLM_HTTPS_HOST_PORT_VAR}" >> "$GITHUB_ENV"
+          echo "VLLM_BIND_ADDRESS=${bind_address}" >> "$GITHUB_ENV"
 
       - name: Resolve persistent deploy directories
         shell: bash
@@ -114,9 +121,6 @@ jobs:
           echo "RUNNER_WHOAMI=$(whoami)"
           echo "RUNNER_UID=$(id -u)"
           echo "RUNNER_GID=$(id -g)"
-
-      - name: Checkout
-        uses: actions/checkout@v4
 
       - name: Prepare persistent deploy content
         shell: bash
@@ -143,49 +147,8 @@ jobs:
           VLLM_SSL_FULLCHAIN_B64: ${{ secrets.VLLM_SSL_FULLCHAIN_B64 }}
           VLLM_API_KEY: ${{ secrets.VLLM_API_KEY }}
         run: |
-          set -euo pipefail
-
-          secrets_dir="${RUNTIME_DIR}/secrets"
-          mkdir -p "${secrets_dir}" "${RUNTIME_DIR}"
-          umask 077
-
-          if [ -z "${VLLM_API_KEY:-}" ]; then
-            echo "Missing required secret: VLLM_API_KEY" >&2
-            exit 1
-          fi
-
-          if [ -n "${VLLM_API_KEY:-}" ]; then
-            printf '%s' "${VLLM_API_KEY}" > "${RUNTIME_DIR}/vllm_api_key.txt"
-          fi
-
-          if [ -n "${VLLM_SSL_KEY_B64:-}" ]; then
-            printf '%s' "${VLLM_SSL_KEY_B64}" | base64 -d > "${secrets_dir}/VLLM_SSL_KEY"
-          elif [ -n "${VLLM_SSL_KEY:-}" ]; then
-            printf '%s' "${VLLM_SSL_KEY}" > "${secrets_dir}/VLLM_SSL_KEY"
-          fi
-          if [ -f "${secrets_dir}/VLLM_SSL_KEY" ]; then
-            chmod 600 "${secrets_dir}/VLLM_SSL_KEY"
-          fi
-
-          if [ -n "${VLLM_SSL_CERT_B64:-}" ]; then
-            printf '%s' "${VLLM_SSL_CERT_B64}" | base64 -d > "${secrets_dir}/VLLM_SSL_CERT"
-          elif [ -n "${VLLM_SSL_CERT:-}" ]; then
-            printf '%s' "${VLLM_SSL_CERT}" > "${secrets_dir}/VLLM_SSL_CERT"
-          fi
-          if [ -f "${secrets_dir}/VLLM_SSL_CERT" ]; then
-            chmod 644 "${secrets_dir}/VLLM_SSL_CERT"
-          fi
-
-          if [ -n "${VLLM_SSL_FULLCHAIN_B64:-}" ]; then
-            printf '%s' "${VLLM_SSL_FULLCHAIN_B64}" | base64 -d > "${secrets_dir}/VLLM_SSL_FULLCHAIN"
-          elif [ -n "${VLLM_SSL_FULLCHAIN:-}" ]; then
-            printf '%s' "${VLLM_SSL_FULLCHAIN}" > "${secrets_dir}/VLLM_SSL_FULLCHAIN"
-          fi
-          if [ -f "${secrets_dir}/VLLM_SSL_FULLCHAIN" ]; then
-            chmod 644 "${secrets_dir}/VLLM_SSL_FULLCHAIN"
-          fi
-
-          find "${RUNTIME_DIR}" -type f -exec chmod 600 {} +
+          set -Eeuo pipefail
+          bash scripts/prepare-runtime-secrets.sh
 
       - name: Generate compose override for self-hosted runtime
         shell: bash
@@ -197,6 +160,7 @@ jobs:
             printf '%s\n' '  vllm:'
             printf '%s\n' '    volumes:'
             printf '%s\n' "      - ${HF_CACHE_DIR}:/root/.cache/huggingface"
+            printf '%s\n' "      - ${RUNTIME_DIR}/vllm-secret-entrypoint.sh:/usr/local/bin/vllm-secret-entrypoint.sh:ro"
             printf '%s\n' 'secrets:'
             printf '%s\n' '  VLLM_SSL_CERT:'
             printf '%s\n' "    file: ${RUNTIME_DIR}/secrets/VLLM_SSL_CERT"
@@ -226,6 +190,7 @@ jobs:
 
           containers=(
             "vllm_qwen-${ENV_NAME}"
+            "vllm_qwen38-${ENV_NAME}"
           )
 
           for container in "${containers[@]}"; do
@@ -242,7 +207,8 @@ jobs:
           MAX_MODEL_LEN: ${{ env.MAX_MODEL_LEN }}
           GPU_MEMORY_UTILIZATION: ${{ env.GPU_MEMORY_UTILIZATION }}
           VLLM_HTTPS_HOST_PORT: ${{ env.VLLM_HTTPS_HOST_PORT }}
-          NETWORK_NAME: vllm-qwen-network-${{ env.DEPLOY_ENV_NAME }}
+          VLLM_BIND_ADDRESS: ${{ env.VLLM_BIND_ADDRESS }}
+          NETWORK_NAME: ${{ env.NETWORK_NAME }}
         run: |
           set -euo pipefail
           # En vidant l'ID de tracking, le Runner GitHub ignorera ces processus à la fin du job
@@ -261,7 +227,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          vllm_container="vllm_qwen-${DEPLOY_ENV_NAME}"
+          vllm_container="vllm_qwen38-${DEPLOY_ENV_NAME}"
 
           echo "VLLM_HTTPS_HOST_PORT=${VLLM_HTTPS_HOST_PORT}"
           podman ps --format "table {{.Names}}\t{{.Ports}}" | sed -n '1,5p'
@@ -269,17 +235,24 @@ jobs:
           ss -tnlp || true
 
           ok=0
-          for _ in $(seq 1 300); do
+          for _ in $(seq 1 180); do
             if curl -fsS --http1.1 -k "https://127.0.0.1:${VLLM_HTTPS_HOST_PORT}/v1/models" \
               -H "Authorization: Bearer ${VLLM_API_KEY}" >/dev/null; then
               ok=1
               break
             fi
-            sleep 2
+            sleep 10
           done
 
           if [ "${ok}" -ne 1 ]; then
             echo "Post-deploy check failed after retries. Dumping container logs..." >&2
             podman logs --tail 150 "${vllm_container}" || true
+            exit 1
+          fi
+
+          unauth_status="$(curl -ksS --http1.1 -o /dev/null -w '%{http_code}' \
+            "https://127.0.0.1:${VLLM_HTTPS_HOST_PORT}/v1/models")"
+          if [ "${unauth_status}" != "401" ]; then
+            echo "Authentication check failed: unauthenticated /v1/models returned ${unauth_status}, expected 401." >&2
             exit 1
           fi

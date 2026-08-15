@@ -54,8 +54,8 @@ Details complets des verifications CI dans `docs/DEVELOPPEMENT.md`.
 curl -s -o /dev/null -w "dispatch HTTP %{http_code}\n" -X POST \
   -H "Accept: application/vnd.github+json" \
   -H "Authorization: Bearer $GITHUB_TOKEN" \
-  https://api.github.com/repos/nc98-ai/vllm-qwen/actions/workflows/deploy-self-hosted.yml/dispatches \
-  -d '{"ref":"env-developpement","inputs":{"target_env":"ENV_DEV-OPTNC"}}'
+  https://api.github.com/repos/nc98-ai/vllm-qwen38/actions/workflows/deploy-self-hosted.yml/dispatches \
+  -d '{"ref":"main","inputs":{"target_env":"ENV_QUL-OPTNC"}}'
 ```
 
 

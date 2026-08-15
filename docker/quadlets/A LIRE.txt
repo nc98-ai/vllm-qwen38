@@ -1,7 +1,7 @@
-docker/quadlets/vllm-qwen-actions-runner.quadlet.service 
-à copier ici:  ~/.config/systemd/user/vllm-qwen-actions-runner.quadlet.service
+docker/quadlets/vllm-qwen38-actions-runner.quadlet.service
+à copier ici:  ~/.config/systemd/user/vllm-qwen38-actions-runner.quadlet.service
 Puis:
 systemctl --user daemon-reload
-systemctl --user enable vllm-qwen-actions-runner.quadlet.service
-systemctl --user restart vllm-qwen-actions-runner.quadlet.service
-systemctl --user status vllm-qwen-actions-runner.quadlet.service
+systemctl --user enable vllm-qwen38-actions-runner.quadlet.service
+systemctl --user restart vllm-qwen38-actions-runner.quadlet.service
+systemctl --user status vllm-qwen38-actions-runner.quadlet.service

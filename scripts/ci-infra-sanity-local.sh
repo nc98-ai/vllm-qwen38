@@ -5,28 +5,22 @@ set -Eeuo pipefail
 # This script is intentionally non-destructive:
 # - no compose up/down
 # - no container removal
-# - only lint/config checks and one ephemeral docker run --rm
+# - only lint/config checks and local fixture generation
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
-CLEANUP_IMAGES=1
-
 usage() {
   cat <<'EOF'
-Usage: bash scripts/ci-infra-sanity-local.sh [--cleanup-images]
+Usage: bash scripts/ci-infra-sanity-local.sh
 
 Options:
-  --no-cleanup-images, -n  Keep ci-local test images after checks.
   --help, -h            Show this help and exit.
 EOF
 }
 
-while [[ "$#" -gt 0 ]]; do
+if [[ "$#" -gt 0 ]]; then
   case "$1" in
-    --no-cleanup-images|-n)
-      CLEANUP_IMAGES=0
-      ;;
     --help|-h)
       usage
       exit 0
@@ -37,8 +31,7 @@ while [[ "$#" -gt 0 ]]; do
       exit 2
       ;;
   esac
-  shift
-done
+fi
 
 log() {
   printf '[ci-local] %s\n' "$*"
@@ -80,34 +73,6 @@ run_yamllint() {
   "${ENGINE}" run --rm -v "${ROOT_DIR}:/work:Z" -w /work \
     docker.io/cytopia/yamllint:latest \
     -d "${config}" .github/workflows docker/docker-compose-vllm.yml
-}
-
-cleanup_old_ci_images() {
-  local current_image_tag="$1"
-  local img
-  local -a images=()
-
-  while IFS= read -r img; do
-    if [[ -n "${img}" ]]; then
-      images+=("${img}")
-    fi
-  done < <("${ENGINE}" image ls --format '{{.Repository}}:{{.Tag}}' | grep 'vllm-qwen:ci-local-' || true)
-
-  if [[ "${#images[@]}" -eq 0 ]]; then
-    log "No old ci-local images to clean"
-    return 0
-  fi
-
-  log "Cleaning old ci-local images"
-  for img in "${images[@]}"; do
-    if [[ "${img}" == *":<none>" ]]; then
-      continue
-    fi
-    if [[ "${img}" == "${current_image_tag}" ]]; then
-      continue
-    fi
-    "${ENGINE}" image rm "${img}" >/dev/null 2>&1 || true
-  done
 }
 
 print_install_hints() {
@@ -152,8 +117,6 @@ else
   COMPOSE_CMD=(podman compose)
 fi
 
-IMAGE_TAG="vllm-qwen:ci-local-$(date +%Y%m%d%H%M%S)"
-
 log "ShellCheck"
 mapfile -t shell_files < <(find . -type f -name "*.sh" \
   -not -path "./actions-runner/*" \
@@ -165,35 +128,68 @@ run_yamllint
 
 log "Compose config validation"
 ENV_NAME=ci \
+NETWORK_NAME=vllm-qwen38-network-ci \
 MODEL_NAME=Qwen/Qwen3.8-27B-FP8 \
 TENSOR_PARALLEL_SIZE=4 \
 MAX_MODEL_LEN=4096 \
 GPU_MEMORY_UTILIZATION=0.90 \
 VLLM_HTTPS_HOST_PORT=443 \
+VLLM_BIND_ADDRESS=127.0.0.1 \
 "${COMPOSE_CMD[@]}" -f docker/docker-compose-vllm.yml config -q
 
-log "Smoke check vLLM compose rendering"
+log "Runtime secret preparation"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "${tmp_dir}"' EXIT
 
-openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
-  -keyout "${tmp_dir}/server.key" \
-  -out "${tmp_dir}/server.crt" \
-  -subj "/CN=localhost" >/dev/null 2>&1
-cp "${tmp_dir}/server.crt" "${tmp_dir}/server_fullchain.crt"
-printf '%s' 'dummy-key' > "${tmp_dir}/vllm_api_key"
+(
+  cd "${tmp_dir}"
+  bash "${ROOT_DIR}/docker/certs/generate-selfsigned-cert.sh" >/dev/null
+)
 
-for required in server.key server.crt server_fullchain.crt; do
-  if [[ ! -s "${tmp_dir}/${required}" ]]; then
+certs_dir="${tmp_dir}/secrets"
+for required in VLLM_SSL_KEY VLLM_SSL_CERT VLLM_SSL_FULLCHAIN; do
+  if [[ ! -s "${certs_dir}/${required}" ]]; then
     echo "Missing generated TLS file: ${required}" >&2
     exit 1
   fi
 done
 
-if [[ "${CLEANUP_IMAGES}" -eq 1 ]]; then
-  cleanup_old_ci_images "${IMAGE_TAG}"
-else
-  log "Skipping ci-local image cleanup (--no-cleanup-images)"
-fi
+RUNTIME_DIR="${tmp_dir}/runtime"
+mkdir -p "${RUNTIME_DIR}"
+export RUNTIME_DIR
+VLLM_API_KEY="ci-local-api-key" \
+VLLM_SSL_KEY="$(cat "${certs_dir}/VLLM_SSL_KEY")" \
+VLLM_SSL_CERT="$(cat "${certs_dir}/VLLM_SSL_CERT")" \
+VLLM_SSL_FULLCHAIN="$(cat "${certs_dir}/VLLM_SSL_FULLCHAIN")" \
+bash scripts/prepare-runtime-secrets.sh
+
+for required in \
+  "${RUNTIME_DIR}/vllm_api_key.txt" \
+  "${RUNTIME_DIR}/vllm-secret-entrypoint.sh" \
+  "${RUNTIME_DIR}/secrets/VLLM_SSL_KEY" \
+  "${RUNTIME_DIR}/secrets/VLLM_SSL_CERT" \
+  "${RUNTIME_DIR}/secrets/VLLM_SSL_FULLCHAIN"
+do
+  if [[ ! -s "${required}" ]]; then
+    echo "Missing runtime artifact: ${required}" >&2
+    exit 1
+  fi
+done
+
+log "Quadlet rendering"
+# shellcheck disable=SC2016
+quadlet_subst_vars="$(printf '%s' '${ENV_NAME} ${NETWORK_NAME} ${MODEL_NAME} ${TENSOR_PARALLEL_SIZE} ${MAX_MODEL_LEN} ${GPU_MEMORY_UTILIZATION} ${VLLM_HTTPS_HOST_PORT} ${VLLM_BIND_ADDRESS} ${RUNTIME_DIR} ${HF_CACHE_DIR}')"
+ENV_NAME=ci \
+NETWORK_NAME=vllm-qwen38-network-ci \
+MODEL_NAME=Qwen/Qwen3.8-27B-FP8 \
+TENSOR_PARALLEL_SIZE=4 \
+MAX_MODEL_LEN=4096 \
+GPU_MEMORY_UTILIZATION=0.90 \
+VLLM_HTTPS_HOST_PORT=443 \
+VLLM_BIND_ADDRESS=127.0.0.1 \
+RUNTIME_DIR="${RUNTIME_DIR}" \
+HF_CACHE_DIR="${tmp_dir}/hf-cache" \
+envsubst "${quadlet_subst_vars}" \
+  < docker/quadlets/vllm-qwen38.container.template >/dev/null
 
 log "All checks passed. No running service was stopped or redeployed."

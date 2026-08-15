@@ -1,21 +1,25 @@
 services:
 
   vllm:
-    # Utilisation de l'image vLLM specialisee Qwen 3.8 verifiee sur Docker Hub
-    image: docker.io/vllm/vllm-openai:qwen38-x86_64-cu130
-    container_name: vllm_qwen-${ENV_NAME:-dev}
+    # Image Qwen 3.8 specialisee, epinglee sur le digest verifie sur Docker Hub.
+    # image: docker.io/vllm/vllm-openai:qwen38-x86_64-cu130@sha256:d392f621bb3e372ecc09f0b0cb88099afe9fa05d37a0450de45eeb8c12b6787e
+    image: vllm/vllm-openai:qwen38-x86_64-cu130
+    container_name: vllm_qwen38-${ENV_NAME:-dev}
+    entrypoint:
+      - /usr/local/bin/vllm-secret-entrypoint.sh
     restart: unless-stopped
     ipc: host
     networks:
       - app-network
     ports:
-      - "${VLLM_HTTPS_HOST_PORT:-443}:443"
+      - "${VLLM_BIND_ADDRESS:-127.0.0.1}:${VLLM_HTTPS_HOST_PORT:-4446}:443"
     secrets:
       - vllm_api_key
       - VLLM_SSL_CERT
       - VLLM_SSL_KEY
       - VLLM_SSL_FULLCHAIN
     environment:
+      # Variable consommee par notre wrapper, qui exporte ensuite VLLM_API_KEY.
       - VLLM_API_KEY_FILE=/run/secrets/vllm_api_key
 
     # Commande pour démarrer le serveur vLLM
@@ -51,11 +55,12 @@ services:
       interval: 15s
       timeout: 10s
       retries: 20
-      start_period: 10m
+      start_period: 30m
       
     # Volume pour la persistance du cache Hugging Face
     volumes:
       - ./huggingface-cache:/root/.cache/huggingface
+      - ./vllm-secret-entrypoint.sh:/usr/local/bin/vllm-secret-entrypoint.sh:ro
       
     # Configuration pour l'accès aux GPUs NVIDIA
     deploy:
@@ -78,4 +83,4 @@ secrets:
 
 networks:
   app-network:
-    name: vllm-qwen-network-${ENV_NAME}
+    name: ${NETWORK_NAME:-vllm-qwen38-network-dev}

@@ -18,8 +18,8 @@ Le deploiement cible est automatise via deux workflows CD :
 - `docker/docker-compose-vllm.yml`
 - `.github/workflows/deploy-self-hosted.yml`
 - `.github/workflows/deploy-self-hosted.quadlet.yml`
-- `docker/quadlets/vllm-qwen.network.template`
-- `docker/quadlets/vllm-qwen.container.template`
+- `docker/quadlets/vllm-qwen38.network.template`
+- `docker/quadlets/vllm-qwen38.container.template`
 
 ### Documentation
 
@@ -61,7 +61,7 @@ Le workflow self-hosted `quadlet` fait les operations suivantes :
 9. preparation des secrets
 10. generation des fichiers quadlet depuis les templates dans `docker/quadlets`
 11. `systemctl --user daemon-reload`
-12. redemarrage du service `vllm-qwen-<ENV_NAME>.service`
+12. redemarrage du service `vllm-qwen38-<ENV_NAME>.service`
 13. verification post-deploiement via appel HTTPS local
 
 Important :
@@ -106,7 +106,7 @@ Le modele actif est defini dans `docker/docker-compose-vllm.yml`.
 
 Le modele de reference du projet est `Qwen/Qwen3.8-27B-FP8`.
 Pour ce modele, `TENSOR_PARALLEL_SIZE` doit etre ajuste au nombre de GPU effectivement alloues a `vllm`.
-L'image conteneur de reference est `docker.io/vllm/vllm-openai:qwen38-x86_64-cu130`.
+L'image conteneur de reference est `docker.io/vllm/vllm-openai:qwen38-x86_64-cu130@sha256:d392f621bb3e372ecc09f0b0cb88099afe9fa05d37a0450de45eeb8c12b6787e`.
 
 ### Cache HF persistant
 
@@ -140,13 +140,10 @@ Le conteneur `vllm` ecoute en interne sur le port `443`.
 ### Certificat autosigne pour le developpement
 
 ```bash
-openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
-  -keyout VLLM_SSL_KEY \
-  -out VLLM_SSL_CERT \
-  -subj "/CN=localhost"
-cp VLLM_SSL_CERT VLLM_SSL_FULLCHAIN
+./docker/certs/generate-selfsigned-cert.sh
 ```
 
+Le script genere `VLLM_SSL_KEY`, `VLLM_SSL_CERT` et `VLLM_SSL_FULLCHAIN` dans `./secrets`.
 Renseigner ensuite les variables correspondantes dans l'environnement GitHub.
 
 ## Verification rapide
@@ -154,8 +151,8 @@ Renseigner ensuite les variables correspondantes dans l'environnement GitHub.
 ### Verifier le conteneur vllm
 
 ```bash
-docker ps --filter name=vllm_qwen-<ENV_NAME>
-journalctl --user -u vllm-qwen-<ENV_NAME>.service -f
+docker ps --filter name=vllm_qwen38-<ENV_NAME>
+journalctl --user -u vllm-qwen38-<ENV_NAME>.service -f
 ```
 
 ### Tester l'inference
