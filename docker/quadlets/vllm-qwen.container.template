@@ -1,0 +1,46 @@
+[Unit]
+Description=Conteneur vLLM Qwen - Environnement ${ENV_NAME}
+After=network-online.target
+
+[Container]
+Image=docker.io/vllm/vllm-openai:qwen38-x86_64-cu130
+ContainerName=vllm_qwen-${ENV_NAME}
+Network=vllm-qwen-${ENV_NAME}.network
+PublishPort=${VLLM_HTTPS_HOST_PORT}:443
+
+# Assignation du GPU NVIDIA
+PodmanArgs=--gpus=all
+PodmanArgs=--ipc=host
+
+# Variables d'environnement
+Environment=VLLM_API_KEY_FILE=/run/secrets/vllm_api_key
+Environment=VLLM_SSL_CERT_FILE=/run/secrets/VLLM_SSL_CERT
+Environment=VLLM_SSL_KEY_FILE=/run/secrets/VLLM_SSL_KEY
+Environment=VLLM_SSL_FULLCHAIN_FILE=/run/secrets/VLLM_SSL_FULLCHAIN
+
+# Volumes
+Volume=${HF_CACHE_DIR}:/root/.cache/huggingface:rw
+Volume=${RUNTIME_DIR}/vllm_api_key.txt:/run/secrets/vllm_api_key:ro
+Volume=${RUNTIME_DIR}/secrets/VLLM_SSL_CERT:/run/secrets/VLLM_SSL_CERT:ro
+Volume=${RUNTIME_DIR}/secrets/VLLM_SSL_KEY:/run/secrets/VLLM_SSL_KEY:ro
+Volume=${RUNTIME_DIR}/secrets/VLLM_SSL_FULLCHAIN:/run/secrets/VLLM_SSL_FULLCHAIN:ro
+
+# La commande de lancement ("enable_thinking" important pour le fonctionnement de generation de titre et tags de conversation dans openwebui)
+Exec=${MODEL_NAME} --language-model-only --reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking": false}' --tensor-parallel-size ${TENSOR_PARALLEL_SIZE} --gpu-memory-utilization ${GPU_MEMORY_UTILIZATION} --max-model-len ${MAX_MODEL_LEN} --kv-cache-dtype fp8 --port 443 --ssl-keyfile /run/secrets/VLLM_SSL_KEY --ssl-certfile /run/secrets/VLLM_SSL_FULLCHAIN
+
+
+# Configuration du Healthcheck
+HealthCmd=/bin/sh -c 'curl -k -fsS https://127.0.0.1:443/v1/models -H "Authorization: Bearer $(cat /run/secrets/vllm_api_key)" >/dev/null'
+HealthInterval=15s
+HealthRetries=20
+HealthTimeout=10s
+HealthStartPeriod=4m
+
+[Service]
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do [ -e /dev/nvidiactl ] && [ -e /usr/lib64/libcuda.so.1 ] && exit 0; sleep 2; done; exit 1'
+Restart=always
+RestartSec=10
+TimeoutStartSec=3600
+
+[Install]
+WantedBy=default.target

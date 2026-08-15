@@ -1,0 +1,279 @@
+name: Deploy (Self-Hosted) avec Quadlet Systemd
+# Objectif:
+# - deployer vLLM sur runner self-hosted via quadlets systemd
+# - generer les unites quadlet depuis les templates du repo avec variables d'environnement
+# - preparer les secrets runtime pour que vLLM termine directement le TLS
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Environnement GitHub contenant les secrets de deploiement"
+        required: true
+        default: ENV_QUL-OPTNC
+        type: choice
+        options:
+          - ENV_BETA-OPTNC
+          - ENV_QUL-OPTNC          
+          - ENV_PRD-OPTNC
+      force_friday:
+        description: "Forcer le déploiement malgré le vendredi (URGENCE UNIQUEMENT)"
+        required: false
+        type: boolean
+        default: false
+jobs:
+  deploy:
+    runs-on: self-hosted
+    environment: ${{ inputs.target_env || github.ref_name }}
+    steps:
+      - name: Force XDG_RUNTIME_DIR
+        shell: bash
+        run: |
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+
+      - name: Vérification "No-Deploy Friday"
+        shell: bash
+        env:
+          FORCE_FRIDAY: ${{ inputs.force_friday }}
+        run: |
+          JOUR_ACTUEL=$(date +%u)
+          
+          if [ "$JOUR_ACTUEL" -eq 5 ] && [ "$FORCE_FRIDAY" != "true" ]; then
+            echo "❌ Règlement entreprise : Déploiement interdit le vendredi."
+            echo "Pour forcer ce déploiement en cas d'urgence, cochez l'option"
+            echo "'Forcer le déploiement malgré le vendredi' lors du lancement."
+            exit 1
+          elif [ "$JOUR_ACTUEL" -eq 5 ] && [ "$FORCE_FRIDAY" == "true" ]; then
+            echo "⚠️ Attention : Déploiement forcé un vendredi par l'utilisateur."
+          fi
+
+      - name: Resolve deployment names
+        shell: bash
+        env:
+          TARGET_ENV: ${{ inputs.target_env || github.ref_name }}
+          ENV_NAME_VAR: ${{ vars.ENV_NAME }}
+          MODEL_NAME_VAR: ${{ vars.MODEL_NAME }}
+          TENSOR_PARALLEL_SIZE_VAR: ${{ vars.TENSOR_PARALLEL_SIZE }}
+          MAX_MODEL_LEN_VAR: ${{ vars.MAX_MODEL_LEN }}
+          GPU_MEMORY_UTILIZATION_VAR: ${{ vars.GPU_MEMORY_UTILIZATION }}
+          VLLM_HTTPS_HOST_PORT_VAR: ${{ vars.VLLM_HTTPS_HOST_PORT }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -Eeuo pipefail
+
+          if [ -z "$(printf '%s' "${ENV_NAME_VAR:-}" | tr -d '[:space:]')" ]; then
+            echo "Missing required environment variable: ENV_NAME." >&2
+            echo "Please define ENV_NAME in the GitHub Environment or repository variables." >&2
+            exit 1
+          fi
+
+          deploy_env_name="${ENV_NAME_VAR}"
+
+          if [ -z "$(printf '%s' "${GPU_MEMORY_UTILIZATION_VAR:-}" | tr -d '[:space:]')" ]; then
+            echo "Missing required environment variable: GPU_MEMORY_UTILIZATION." >&2
+            exit 1
+          fi
+
+          if [ -z "$(printf '%s' "${MODEL_NAME_VAR:-}" | tr -d '[:space:]')" ]; then
+            echo "Missing required environment variable: MODEL_NAME." >&2
+            exit 1
+          fi
+
+          if [ -z "$(printf '%s' "${MAX_MODEL_LEN_VAR:-}" | tr -d '[:space:]')" ]; then
+            echo "Missing required environment variable: MAX_MODEL_LEN." >&2
+            exit 1
+          fi
+
+          if [ -z "$(printf '%s' "${TENSOR_PARALLEL_SIZE_VAR:-}" | tr -d '[:space:]')" ]; then
+            echo "Missing required environment variable: TENSOR_PARALLEL_SIZE." >&2
+            exit 1
+          fi
+
+          if [ -z "$(printf '%s' "${VLLM_HTTPS_HOST_PORT_VAR:-}" | tr -d '[:space:]')" ]; then
+            echo "Missing required environment variable: VLLM_HTTPS_HOST_PORT." >&2
+            exit 1
+          fi
+
+          echo "DEPLOY_ENV_NAME=${deploy_env_name}" >> "$GITHUB_ENV"
+          echo "DEPLOY_STACK_DIR=${REPO_NAME}-${deploy_env_name}" >> "$GITHUB_ENV"
+          echo "NETWORK_NAME=vllm-qwen-network-${deploy_env_name}" >> "$GITHUB_ENV"
+          echo "MODEL_NAME=${MODEL_NAME_VAR}" >> "$GITHUB_ENV"
+          echo "TENSOR_PARALLEL_SIZE=${TENSOR_PARALLEL_SIZE_VAR}" >> "$GITHUB_ENV"
+          echo "MAX_MODEL_LEN=${MAX_MODEL_LEN_VAR}" >> "$GITHUB_ENV"
+          echo "GPU_MEMORY_UTILIZATION=${GPU_MEMORY_UTILIZATION_VAR}" >> "$GITHUB_ENV"
+          echo "VLLM_HTTPS_HOST_PORT=${VLLM_HTTPS_HOST_PORT_VAR}" >> "$GITHUB_ENV"
+          echo "Resolved ENV_NAME=${deploy_env_name}"
+          echo "Resolved NETWORK_NAME=$(grep -E '^NETWORK_NAME=' \"$GITHUB_ENV\" | cut -d= -f2-)"
+          echo "Resolved DEPLOY_STACK_DIR=${REPO_NAME}-${deploy_env_name}"
+
+      - name: Resolve persistent deploy directories
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          echo "DEPLOY_CONTENT_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}" >> "$GITHUB_ENV"
+          echo "RUNTIME_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/runtime" >> "$GITHUB_ENV"
+          echo "HF_CACHE_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/huggingface-cache" >> "$GITHUB_ENV"
+          echo "Resolved DEPLOY_CONTENT_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}"
+          echo "Resolved RUNTIME_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/runtime"
+          echo "Resolved HF_CACHE_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/huggingface-cache"
+
+      - name: Log runner user context
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          echo "RUNNER_USER=${USER:-<unset>}"
+          echo "RUNNER_WHOAMI=$(whoami)"
+          echo "RUNNER_UID=$(id -u)"
+          echo "RUNNER_GID=$(id -g)"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare persistent deploy content
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          managed_dirs=(
+            "$DEPLOY_CONTENT_DIR"
+            "$RUNTIME_DIR"
+            "$RUNTIME_DIR/secrets"
+            "$HF_CACHE_DIR"
+          )
+
+          mkdir -p "${managed_dirs[@]}"
+          chmod 700 "$DEPLOY_CONTENT_DIR" "$RUNTIME_DIR" "$RUNTIME_DIR/secrets" "$HF_CACHE_DIR"
+
+      - name: Prepare secrets files
+        env:
+          VLLM_SSL_CERT: ${{ secrets.VLLM_SSL_CERT }}
+          VLLM_SSL_CERT_B64: ${{ secrets.VLLM_SSL_CERT_B64 }}
+          VLLM_SSL_KEY: ${{ secrets.VLLM_SSL_KEY }}
+          VLLM_SSL_KEY_B64: ${{ secrets.VLLM_SSL_KEY_B64 }}
+          VLLM_SSL_FULLCHAIN: ${{ secrets.VLLM_SSL_FULLCHAIN }}
+          VLLM_SSL_FULLCHAIN_B64: ${{ secrets.VLLM_SSL_FULLCHAIN_B64 }}
+          VLLM_API_KEY: ${{ secrets.VLLM_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          secrets_dir="${RUNTIME_DIR}/secrets"
+          mkdir -p "${secrets_dir}" "${RUNTIME_DIR}"
+          umask 077
+
+          if [ -z "${VLLM_API_KEY:-}" ]; then
+            echo "Missing required secret: VLLM_API_KEY" >&2
+            exit 1
+          fi
+
+          if [ -n "${VLLM_API_KEY:-}" ]; then
+            printf '%s' "${VLLM_API_KEY}" > "${RUNTIME_DIR}/vllm_api_key.txt"
+          fi
+
+          if [ -n "${VLLM_SSL_KEY_B64:-}" ]; then
+            printf '%s' "${VLLM_SSL_KEY_B64}" | base64 -d > "${secrets_dir}/VLLM_SSL_KEY"
+          elif [ -n "${VLLM_SSL_KEY:-}" ]; then
+            printf '%s' "${VLLM_SSL_KEY}" > "${secrets_dir}/VLLM_SSL_KEY"
+          fi
+          
+          if [ -f "${secrets_dir}/VLLM_SSL_KEY" ]; then
+            chmod 600 "${secrets_dir}/VLLM_SSL_KEY"
+          fi
+
+          if [ -n "${VLLM_SSL_CERT_B64:-}" ]; then
+            printf '%s' "${VLLM_SSL_CERT_B64}" | base64 -d > "${secrets_dir}/VLLM_SSL_CERT"
+          elif [ -n "${VLLM_SSL_CERT:-}" ]; then
+            printf '%s' "${VLLM_SSL_CERT}" > "${secrets_dir}/VLLM_SSL_CERT"
+          fi
+          
+          if [ -f "${secrets_dir}/VLLM_SSL_CERT" ]; then
+            chmod 644 "${secrets_dir}/VLLM_SSL_CERT"
+          fi
+
+          if [ -n "${VLLM_SSL_FULLCHAIN_B64:-}" ]; then
+            printf '%s' "${VLLM_SSL_FULLCHAIN_B64}" | base64 -d > "${secrets_dir}/VLLM_SSL_FULLCHAIN"
+          elif [ -n "${VLLM_SSL_FULLCHAIN:-}" ]; then
+            printf '%s' "${VLLM_SSL_FULLCHAIN}" > "${secrets_dir}/VLLM_SSL_FULLCHAIN"
+          fi
+          
+          if [ -f "${secrets_dir}/VLLM_SSL_FULLCHAIN" ]; then
+            chmod 644 "${secrets_dir}/VLLM_SSL_FULLCHAIN"
+          fi
+
+          find "${RUNTIME_DIR}" -type f -exec chmod 600 {} +
+
+      - name: Deploy with Systemd (Podman Quadlet)
+        env:
+          ENV_NAME: ${{ env.DEPLOY_ENV_NAME }}
+          NETWORK_NAME: ${{ env.NETWORK_NAME }}
+          MODEL_NAME: ${{ env.MODEL_NAME }}
+          TENSOR_PARALLEL_SIZE: ${{ env.TENSOR_PARALLEL_SIZE }}
+          MAX_MODEL_LEN: ${{ env.MAX_MODEL_LEN }}
+          GPU_MEMORY_UTILIZATION: ${{ env.GPU_MEMORY_UTILIZATION }}
+          VLLM_HTTPS_HOST_PORT: ${{ env.VLLM_HTTPS_HOST_PORT }}
+          RUNTIME_DIR: ${{ env.RUNTIME_DIR }}
+          HF_CACHE_DIR: ${{ env.HF_CACHE_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          
+          QUADLET_DIR="$HOME/.config/containers/systemd"
+          mkdir -p "$QUADLET_DIR"
+
+          # Nettoyage des anciens fichiers sans suffixe d'environnement (legacy).
+          # Les variables et secrets de ce workflow proviennent du GitHub Environment selectionne.
+          legacy_units=(
+            "vllm-qwen.service"
+            "vllm-qwen.network"
+          )
+          for unit in "${legacy_units[@]}"; do
+            systemctl --user stop "$unit" >/dev/null 2>&1 || true
+            systemctl --user disable "$unit" >/dev/null 2>&1 || true
+          done
+          rm -f \
+            "$QUADLET_DIR/vllm-qwen.network" \
+            "$QUADLET_DIR/vllm-qwen.container"
+          
+          # On ajoute -${ENV_NAME} dans le nom du fichier de DESTINATION
+          # IMPORTANT: limiter envsubst aux variables attendues pour éviter
+          # d'effacer des variables shell (ex: $$status) utilisées dans ExecStartPre.
+          SUBST_VARS='${ENV_NAME} ${NETWORK_NAME} ${MODEL_NAME} ${TENSOR_PARALLEL_SIZE} ${MAX_MODEL_LEN} ${GPU_MEMORY_UTILIZATION} ${VLLM_HTTPS_HOST_PORT} ${RUNTIME_DIR} ${HF_CACHE_DIR}'
+          envsubst "${SUBST_VARS}" < docker/quadlets/vllm-qwen.network.template > "$QUADLET_DIR/vllm-qwen-${ENV_NAME}.network"
+          envsubst "${SUBST_VARS}" < docker/quadlets/vllm-qwen.container.template > "$QUADLET_DIR/vllm-qwen-${ENV_NAME}.container"
+          
+          systemctl --user daemon-reload
+          
+          echo "Démarrage des services pour l'environnement : ${ENV_NAME}..."
+          systemctl --user restart vllm-qwen-${ENV_NAME}.service
+
+      - name: Post-deploy port diagnostics
+        env:
+          DEPLOY_ENV_NAME: ${{ env.DEPLOY_ENV_NAME }}
+          VLLM_HTTPS_HOST_PORT: ${{ env.VLLM_HTTPS_HOST_PORT }}
+          VLLM_API_KEY: ${{ secrets.VLLM_API_KEY }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          vllm_container="vllm_qwen-${DEPLOY_ENV_NAME}"
+
+          echo "VLLM_HTTPS_HOST_PORT=${VLLM_HTTPS_HOST_PORT}"
+          podman ps --format "table {{.Names}}\t{{.Ports}}" | sed -n '1,5p'
+          podman port "${vllm_container}" || true
+          ss -tnlp || true
+
+          ok=0
+          for _ in $(seq 1 300); do
+            if curl -fsS --http1.1 -k "https://127.0.0.1:${VLLM_HTTPS_HOST_PORT}/v1/models" \
+              -H "Authorization: Bearer ${VLLM_API_KEY}" >/dev/null; then
+              ok=1
+              break
+            fi
+            sleep 10
+          done
+
+          if [ "${ok}" -ne 1 ]; then
+            echo "Post-deploy check failed after retries. Dumping container logs for ${DEPLOY_ENV_NAME}..." >&2
+            echo "--- LOGS VLLM ---"
+            journalctl --user -u vllm-qwen-${DEPLOY_ENV_NAME}.service --no-pager || true
+            exit 1
+          fi

@@ -1,0 +1,81 @@
+services:
+
+  vllm:
+    # Utilisation de l'image vLLM specialisee Qwen 3.8 verifiee sur Docker Hub
+    image: docker.io/vllm/vllm-openai:qwen38-x86_64-cu130
+    container_name: vllm_qwen-${ENV_NAME:-dev}
+    restart: unless-stopped
+    ipc: host
+    networks:
+      - app-network
+    ports:
+      - "${VLLM_HTTPS_HOST_PORT:-443}:443"
+    secrets:
+      - vllm_api_key
+      - VLLM_SSL_CERT
+      - VLLM_SSL_KEY
+      - VLLM_SSL_FULLCHAIN
+    environment:
+      - VLLM_API_KEY_FILE=/run/secrets/vllm_api_key
+
+    # Commande pour démarrer le serveur vLLM
+    command:
+      - "${MODEL_NAME}"
+      - "--language-model-only"
+      - "--reasoning-parser"
+      - "qwen3"
+      - "--default-chat-template-kwargs"
+      - '{"enable_thinking": false}'
+      - "--tensor-parallel-size"
+      - "${TENSOR_PARALLEL_SIZE}"
+      - "--gpu-memory-utilization"
+      - "${GPU_MEMORY_UTILIZATION}"
+      - "--max-model-len"
+      - "${MAX_MODEL_LEN}"
+      - "--kv-cache-dtype"
+      - "fp8"
+      - "--port"
+      - "443"
+      - "--ssl-keyfile"
+      - "/run/secrets/VLLM_SSL_KEY"
+      - "--ssl-certfile"
+      - "/run/secrets/VLLM_SSL_FULLCHAIN"
+
+    # Mappage du port pour l'accès à l'API
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -k -fsS https://127.0.0.1:443/v1/models
+          -H "Authorization: Bearer $$(cat /run/secrets/vllm_api_key)" >/dev/null
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 10m
+      
+    # Volume pour la persistance du cache Hugging Face
+    volumes:
+      - ./huggingface-cache:/root/.cache/huggingface
+      
+    # Configuration pour l'accès aux GPUs NVIDIA
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+secrets:
+  VLLM_SSL_CERT:
+    file: ../secrets/VLLM_SSL_CERT
+  VLLM_SSL_KEY:
+    file: ../secrets/VLLM_SSL_KEY
+  VLLM_SSL_FULLCHAIN:
+    file: ../secrets/VLLM_SSL_FULLCHAIN
+  vllm_api_key:
+    file: ./vllm_api_key.txt    
+
+networks:
+  app-network:
+    name: vllm-qwen-network-${ENV_NAME}

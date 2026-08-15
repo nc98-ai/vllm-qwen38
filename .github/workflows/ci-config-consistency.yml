@@ -1,0 +1,24 @@
+name: CI - Coherence de Configuration
+# Objectif:
+# - detecter les divergences de configuration entre compose, quadlets, workflows et documentation
+# - eviter les regressions "silencieuses" (tag image, ports, flags vLLM, exemples de modele)
+# - rester leger: controle 100% statique, sans GPU ni demarrage de stack
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - env-qualification
+
+jobs:
+  consistency:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verifier la coherence statique de la configuration
+        run: |
+          set -euo pipefail
+          bash scripts/ci-config-consistency.sh
