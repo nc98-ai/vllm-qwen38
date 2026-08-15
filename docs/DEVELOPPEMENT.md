@@ -36,15 +36,17 @@ Le workflow self-hosted utilise `docker/podman compose`. Il fait les operations 
 1. resolution du nom d'environnement de deploiement
 2. validation de `ENV_NAME`
 3. validation de `MODEL_NAME`
-4. validation de `TENSOR_PARALLEL_SIZE`
-5. validation de `MAX_MODEL_LEN`
-6. validation de `GPU_MEMORY_UTILIZATION`
-7. validation de `VLLM_HTTPS_HOST_PORT`
-8. creation des repertoires persistants de runtime
-9. preparation des secrets
-10. generation d'un fichier d'override `docker-compose`
-11. suppression ciblee des conteneurs du stack courant
-12. redeploiement avec `docker compose`
+4. validation de `MODEL_REVISION`
+5. validation de `TENSOR_PARALLEL_SIZE`
+6. validation de `MAX_MODEL_LEN`
+7. validation de `GPU_MEMORY_UTILIZATION`
+8. validation de `VLLM_HTTPS_HOST_PORT`
+9. validation de `VLLM_BIND_ADDRESS`
+10. creation des repertoires persistants de runtime
+11. preparation des secrets
+12. generation d'un fichier d'override `docker-compose`
+13. suppression ciblee des conteneurs du stack courant
+14. redeploiement avec `docker compose`
 
 ### Workflow quadlet (`deploy-self-hosted.quadlet.yml`)
 
@@ -53,16 +55,18 @@ Le workflow self-hosted `quadlet` fait les operations suivantes :
 1. resolution du nom d'environnement de deploiement
 2. validation de `ENV_NAME`
 3. validation de `MODEL_NAME`
-4. validation de `TENSOR_PARALLEL_SIZE`
-5. validation de `MAX_MODEL_LEN`
-6. validation de `GPU_MEMORY_UTILIZATION`
-7. validation de `VLLM_HTTPS_HOST_PORT`
-8. creation des repertoires persistants de runtime
-9. preparation des secrets
-10. generation des fichiers quadlet depuis les templates dans `docker/quadlets`
-11. `systemctl --user daemon-reload`
-12. redemarrage du service `vllm-qwen38-<ENV_NAME>.service`
-13. verification post-deploiement via appel HTTPS local
+4. validation de `MODEL_REVISION`
+5. validation de `TENSOR_PARALLEL_SIZE`
+6. validation de `MAX_MODEL_LEN`
+7. validation de `GPU_MEMORY_UTILIZATION`
+8. validation de `VLLM_HTTPS_HOST_PORT`
+9. validation de `VLLM_BIND_ADDRESS`
+10. creation des repertoires persistants de runtime
+11. preparation des secrets
+12. generation des fichiers quadlet depuis les templates dans `docker/quadlets`
+13. `systemctl --user daemon-reload`
+14. redemarrage du service `vllm-qwen38-<ENV_NAME>.service`
+15. verification post-deploiement via appel HTTPS local
 
 Important :
 les variables `vars.*` et secrets `secrets.*` utilises par `deploy-self-hosted.quadlet.yml`
@@ -86,9 +90,11 @@ Elle peut aussi etre executee localement via `bash scripts/ci-infra-sanity-local
 
 - `ENV_NAME`
 - `MODEL_NAME`
+- `MODEL_REVISION`
 - `TENSOR_PARALLEL_SIZE`
 - `MAX_MODEL_LEN`
 - `GPU_MEMORY_UTILIZATION`
+- `VLLM_BIND_ADDRESS`
 - `VLLM_HTTPS_HOST_PORT`
 
 ### Secrets GitHub
@@ -106,13 +112,15 @@ Le modele actif est defini dans `docker/docker-compose-vllm.yml`.
 
 Le modele de reference du projet est `Qwen/Qwen3.8-27B-FP8`.
 Pour ce modele, `TENSOR_PARALLEL_SIZE` doit etre ajuste au nombre de GPU effectivement alloues a `vllm`.
-L'image conteneur de reference est `docker.io/vllm/vllm-openai:qwen38-x86_64-cu130@sha256:d392f621bb3e372ecc09f0b0cb88099afe9fa05d37a0450de45eeb8c12b6787e`.
+L'image conteneur de reference actuellement validee pour le mode compose local est `vllm/vllm-openai:qwen38-x86_64-cu130`.
+Le mode quadlet reste epingle sur `docker.io/vllm/vllm-openai:qwen38-x86_64-cu130@sha256:d392f621bb3e372ecc09f0b0cb88099afe9fa05d37a0450de45eeb8c12b6787e`.
 
 ### Cache HF persistant
 
-Le cache Hugging Face est monte depuis :
+Le cache Hugging Face depend du mode de lancement :
 
-`~/SELFHOSTEDRUNNERS/<nom_depot>-<ENV_NAME>/huggingface-cache`
+- en compose local, il utilise le volume nomme `${HF_CACHE_VOLUME_NAME:-vllm-qwen38-huggingface-cache}`
+- via les workflows et quadlets, il est monte depuis `~/SELFHOSTEDRUNNERS/<nom_depot>-<ENV_NAME>/huggingface-cache`
 
 ## Points d'attention en developpement
 
@@ -158,11 +166,11 @@ journalctl --user -u vllm-qwen38-<ENV_NAME>.service -f
 ### Tester l'inference
 
 ```bash
-port=4444
+port=4446
 MODEL_NAME=Qwen/Qwen3.8-27B-FP8
 curl -k "https://127.0.0.1:$port/v1/completions" \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $VLLM_API_KEY" \
+  -H "Authorization: Bearer $(cat secrets/vllm_api_key.txt)" \
   -d "{
     \"model\": \"${MODEL_NAME}\",
     \"prompt\": \"Qui est Napoleon ?\",

@@ -46,10 +46,12 @@ jobs:
         env:
           ENV_NAME: ci
           MODEL_NAME: Qwen/Qwen3.8-27B-FP8
+          MODEL_REVISION: main
           TENSOR_PARALLEL_SIZE: "4"
           MAX_MODEL_LEN: "4096"
           GPU_MEMORY_UTILIZATION: "0.90"
-          VLLM_HTTPS_HOST_PORT: "443"
+          VLLM_HTTPS_HOST_PORT: "4446"
+          VLLM_BIND_ADDRESS: "127.0.0.1"
         run: |
           set -euo pipefail
           docker compose -f docker/docker-compose-vllm.yml config -q
@@ -59,13 +61,11 @@ jobs:
           set -euo pipefail
           tmp_dir="$(mktemp -d)"
           trap 'rm -rf "${tmp_dir}"' EXIT
+          (
+            cd "${tmp_dir}"
+            bash "${GITHUB_WORKSPACE}/docker/certs/generate-selfsigned-cert.sh" >/dev/null
+          )
 
-          openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
-            -keyout "${tmp_dir}/server.key" \
-            -out "${tmp_dir}/server.crt" \
-            -subj "/CN=localhost"
-          cp "${tmp_dir}/server.crt" "${tmp_dir}/server_fullchain.crt"
-
-          test -s "${tmp_dir}/server.key"
-          test -s "${tmp_dir}/server.crt"
-          test -s "${tmp_dir}/server_fullchain.crt"
+          test -s "${tmp_dir}/secrets/VLLM_SSL_KEY"
+          test -s "${tmp_dir}/secrets/VLLM_SSL_CERT"
+          test -s "${tmp_dir}/secrets/VLLM_SSL_FULLCHAIN"

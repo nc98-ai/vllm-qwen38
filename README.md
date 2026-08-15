@@ -13,13 +13,6 @@ Pour lancer les controles CI en local:
 bash scripts/ci-infra-sanity-local.sh
 ```
 
-Le script nettoie par defaut les anciennes images de test CI locale.
-Pour conserver ces images:
-
-```bash
-bash scripts/ci-infra-sanity-local.sh --no-cleanup-images
-```
-
 Details complets des verifications CI dans `docs/DEVELOPPEMENT.md`.
 
 
@@ -31,7 +24,9 @@ Details complets des verifications CI dans `docs/DEVELOPPEMENT.md`.
 - `TENSOR_PARALLEL_SIZE`
 - `MAX_MODEL_LEN`
 - `GPU_MEMORY_UTILIZATION`
+- `VLLM_BIND_ADDRESS`
 - `VLLM_HTTPS_HOST_PORT`
+- `HF_CACHE_VOLUME_NAME`
 
 ### Secrets GitHub attendus
 
@@ -48,7 +43,7 @@ Details complets des verifications CI dans `docs/DEVELOPPEMENT.md`.
 - toutes les requetes API doivent fournir `Authorization: Bearer $VLLM_API_KEY`
 - le modele cible `Qwen/Qwen3.8-27B-FP8` suppose un deploiement multi-GPU pilote via `TENSOR_PARALLEL_SIZE`
 - `MODEL_REVISION` permet d'epingler une revision Hugging Face precise du modele
-- l'image conteneur de reference est `docker.io/vllm/vllm-openai:qwen38-x86_64-cu130`
+- l'image conteneur de reference actuellement validee est `vllm/vllm-openai:qwen38-x86_64-cu130`
 
 ### Deploiement DEV sur un hote
 
@@ -68,7 +63,7 @@ curl -s -o /dev/null -w "dispatch HTTP %{http_code}\n" -X POST \
 ```bash
 PORT=4446
 curl -k https://127.0.0.1:$PORT/v1/models \
-  -H "Authorization: Bearer $(cat docker/vllm_api_key.txt)"
+  -H "Authorization: Bearer $(cat secrets/vllm_api_key.txt)"
 ```
 
 ### Verifier une completion
@@ -77,7 +72,7 @@ curl -k https://127.0.0.1:$PORT/v1/models \
 PORT=4446
 curl -k https://127.0.0.1:$PORT/v1/completions \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $(cat docker/vllm_api_key.txt)" \
+  -H "Authorization: Bearer $(cat secrets/vllm_api_key.txt)" \
   -d '{
     "model": "Qwen/Qwen3.8-27B-FP8",
     "prompt": "Qui est Napoleon ?",
@@ -92,7 +87,7 @@ curl -k https://127.0.0.1:$PORT/v1/completions \
 PORT=4446
 curl -k https://127.0.0.1:$PORT/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $(cat docker/vllm_api_key.txt)" \
+  -H "Authorization: Bearer $(cat secrets/vllm_api_key.txt)" \
   -d '{
     "model": "Qwen/Qwen3.8-27B-FP8",
     "messages": [
@@ -101,4 +96,13 @@ curl -k https://127.0.0.1:$PORT/v1/chat/completions \
     "temperature": 0.2,
     "max_tokens": 200
   }'
+```
+
+### Secret local pour un lancement manuel
+
+Pour un lancement local hors workflow GitHub, placer la cle API ici :
+
+```bash
+printf '%s' 'ton-api-key' > secrets/vllm_api_key.txt
+chmod 600 secrets/vllm_api_key.txt
 ```

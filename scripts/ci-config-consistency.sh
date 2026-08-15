@@ -29,12 +29,14 @@ check_not_contains() {
 
 legacy_upper_prefix="$(printf '\116\107\111\116\130')"
 legacy_lower_name="$(printf '\156\147\151\156\170')"
-compose_https_mapping="\"\${VLLM_BIND_ADDRESS:-127.0.0.1}:\${VLLM_HTTPS_HOST_PORT:-443}:443\""
+compose_https_mapping="\"\${VLLM_BIND_ADDRESS:-127.0.0.1}:\${VLLM_HTTPS_HOST_PORT:-4446}:443\""
 
 check_contains "docker/docker-compose-vllm.yml" "${compose_https_mapping}" \
   "Le compose doit exposer directement le port HTTPS de vLLM"
 check_contains "docker/quadlets/vllm-qwen38.container.template" "PublishPort=\${VLLM_BIND_ADDRESS}:\${VLLM_HTTPS_HOST_PORT}:443" \
   "Le quadlet vLLM doit exposer directement le port HTTPS"
+check_contains "docker/docker-compose-vllm.yml" "image: vllm/vllm-openai:qwen38-x86_64-cu130" \
+  "Le compose doit rester aligne sur l'image vLLM actuellement validee"
 check_contains "docker/docker-compose-vllm.yml" "--ssl-keyfile" \
   "Le compose doit activer TLS directement sur vLLM"
 check_contains "docker/quadlets/vllm-qwen38.container.template" "--ssl-keyfile" \

@@ -81,7 +81,7 @@ secrets:
   VLLM_SSL_FULLCHAIN:
     file: ../secrets/VLLM_SSL_FULLCHAIN
   vllm_api_key:
-    file: ./vllm_api_key.txt    
+    file: ../secrets/vllm_api_key.txt
 
 networks:
   app-network:
