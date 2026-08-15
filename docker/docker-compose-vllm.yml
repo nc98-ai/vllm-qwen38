@@ -25,6 +25,8 @@ services:
     # Commande pour démarrer le serveur vLLM
     command:
       - "${MODEL_NAME}"
+      - "--revision"
+      - "${MODEL_REVISION:-main}"
       - "--language-model-only"
       - "--reasoning-parser"
       - "qwen3"
@@ -59,7 +61,7 @@ services:
       
     # Volume pour la persistance du cache Hugging Face
     volumes:
-      - ./huggingface-cache:/root/.cache/huggingface
+      - huggingface-cache:/root/.cache/huggingface # pour stockage sur partition avec plus d'espace libre
       - ./vllm-secret-entrypoint.sh:/usr/local/bin/vllm-secret-entrypoint.sh:ro
       
     # Configuration pour l'accès aux GPUs NVIDIA
@@ -84,3 +86,7 @@ secrets:
 networks:
   app-network:
     name: ${NETWORK_NAME:-vllm-qwen38-network-dev}
+
+volumes:
+  huggingface-cache:
+    name: ${HF_CACHE_VOLUME_NAME:-vllm-qwen38-huggingface-cache}

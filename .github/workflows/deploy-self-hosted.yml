@@ -65,6 +65,7 @@ jobs:
           TARGET_ENV: ${{ inputs.target_env || github.ref_name }}
           ENV_NAME_VAR: ${{ vars.ENV_NAME }}
           MODEL_NAME_VAR: ${{ vars.MODEL_NAME }}
+          MODEL_REVISION_VAR: ${{ vars.MODEL_REVISION }}
           TENSOR_PARALLEL_SIZE_VAR: ${{ vars.TENSOR_PARALLEL_SIZE }}
           MAX_MODEL_LEN_VAR: ${{ vars.MAX_MODEL_LEN }}
           GPU_MEMORY_UTILIZATION_VAR: ${{ vars.GPU_MEMORY_UTILIZATION }}
@@ -87,6 +88,7 @@ jobs:
           export ENV_NAME="${deploy_env_name}"
           export NETWORK_NAME="${network_name}"
           export MODEL_NAME="${MODEL_NAME_VAR}"
+          export MODEL_REVISION="${MODEL_REVISION_VAR}"
           export TENSOR_PARALLEL_SIZE="${TENSOR_PARALLEL_SIZE_VAR}"
           export MAX_MODEL_LEN="${MAX_MODEL_LEN_VAR}"
           export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION_VAR}"
@@ -98,6 +100,7 @@ jobs:
           echo "DEPLOY_STACK_DIR=${REPO_NAME}-${deploy_env_name}" >> "$GITHUB_ENV"
           echo "NETWORK_NAME=${network_name}" >> "$GITHUB_ENV"
           echo "MODEL_NAME=${MODEL_NAME_VAR}" >> "$GITHUB_ENV"
+          echo "MODEL_REVISION=${MODEL_REVISION_VAR}" >> "$GITHUB_ENV"
           echo "TENSOR_PARALLEL_SIZE=${TENSOR_PARALLEL_SIZE_VAR}" >> "$GITHUB_ENV"
           echo "MAX_MODEL_LEN=${MAX_MODEL_LEN_VAR}" >> "$GITHUB_ENV"
           echo "GPU_MEMORY_UTILIZATION=${GPU_MEMORY_UTILIZATION_VAR}" >> "$GITHUB_ENV"
@@ -203,6 +206,7 @@ jobs:
         env:
           ENV_NAME: ${{ env.DEPLOY_ENV_NAME }}
           MODEL_NAME: ${{ env.MODEL_NAME }}
+          MODEL_REVISION: ${{ env.MODEL_REVISION }}
           TENSOR_PARALLEL_SIZE: ${{ env.TENSOR_PARALLEL_SIZE }}
           MAX_MODEL_LEN: ${{ env.MAX_MODEL_LEN }}
           GPU_MEMORY_UTILIZATION: ${{ env.GPU_MEMORY_UTILIZATION }}

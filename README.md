@@ -27,6 +27,7 @@ Details complets des verifications CI dans `docs/DEVELOPPEMENT.md`.
 
 - `ENV_NAME`
 - `MODEL_NAME`
+- `MODEL_REVISION`
 - `TENSOR_PARALLEL_SIZE`
 - `MAX_MODEL_LEN`
 - `GPU_MEMORY_UTILIZATION`
@@ -46,6 +47,7 @@ Details complets des verifications CI dans `docs/DEVELOPPEMENT.md`.
 - l'acces externe est uniquement en HTTPS
 - toutes les requetes API doivent fournir `Authorization: Bearer $VLLM_API_KEY`
 - le modele cible `Qwen/Qwen3.8-27B-FP8` suppose un deploiement multi-GPU pilote via `TENSOR_PARALLEL_SIZE`
+- `MODEL_REVISION` permet d'epingler une revision Hugging Face precise du modele
 - l'image conteneur de reference est `docker.io/vllm/vllm-openai:qwen38-x86_64-cu130`
 
 ### Deploiement DEV sur un hote
@@ -64,22 +66,39 @@ curl -s -o /dev/null -w "dispatch HTTP %{http_code}\n" -X POST \
 ### Verifier les modeles exposes par vllm
 
 ```bash
-PORT=4444
+PORT=4446
 curl -k https://127.0.0.1:$PORT/v1/models \
-  -H "Authorization: Bearer $VLLM_API_KEY"
+  -H "Authorization: Bearer $(cat docker/vllm_api_key.txt)"
 ```
 
 ### Verifier une completion
 
 ```bash
-PORT=4444
+PORT=4446
 curl -k https://127.0.0.1:$PORT/v1/completions \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $VLLM_API_KEY" \
+  -H "Authorization: Bearer $(cat docker/vllm_api_key.txt)" \
   -d '{
     "model": "Qwen/Qwen3.8-27B-FP8",
     "prompt": "Qui est Napoleon ?",
     "temperature": 0.2,
     "max_tokens": 80
+  }'
+```
+
+### Verifier une inference conversationnelle
+
+```bash
+PORT=4446
+curl -k https://127.0.0.1:$PORT/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $(cat docker/vllm_api_key.txt)" \
+  -d '{
+    "model": "Qwen/Qwen3.8-27B-FP8",
+    "messages": [
+      { "role": "user", "content": "Donne-moi un resume en 3 phrases de la Nouvelle-Caledonie." }
+    ],
+    "temperature": 0.2,
+    "max_tokens": 200
   }'
 ```
