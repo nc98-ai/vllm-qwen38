@@ -106,3 +106,40 @@ Pour un lancement local hors workflow GitHub, placer la cle API ici :
 printf '%s' 'ton-api-key' > secrets/vllm_api_key.txt
 chmod 600 secrets/vllm_api_key.txt
 ```
+
+### tests avec litellm
+Ces tests necessitent en prerequis la configuration dans liteLLM du modele déployé (étape non décrite ici)
+
+```bash
+#lister les modeles autorisés
+litellmdomain=llmgw-qul.intranet.opt
+curl "https://$litellmdomain/v1/models"   -H "Authorization: Bearer <secretkey>"
+
+# inférence en /v1/chat/completions
+curl -X POST "https://<URL_LITELLM>/v1/chat/completions" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <VIRTUAL_KEY>" \
+-d '{
+  "model": "<nom_modele_dans_litellm>",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Donne-moi un resume en 1 phrase courte de la Nouvelle-Caledonie."
+    }
+  ],
+  "temperature": 0.2,
+  "max_tokens": 200
+}'
+
+# inférence en /v1/responses
+litellmdomain=llmgw-qul.intranet.opt
+
+curl https://$litellmdomain/v1/responses   -H "Authorization: Bearer $(cat secrets/litellm_vk.txt)"   -H "Content-Type: application/json"   -d '{
+  "model": "Qwen/Qwen3.8-27B-FP8",
+  "input": "qui est napoleon."
+}'
+
+# inférence avec tools/functions sur /v1/chat/completion
+litellmdomain=llmgw-qul.intranet.opt
+curl --fail-with-body "https://${litellmdomain}/v1/chat/completions" -H "Authorization: Bearer $(<secrets/litellm_vk.txt)" -H "Content-Type: application/json" --data-raw '{"model":"Qwen/Qwen3.8-27B-FP8","messages":[{"role":"system","content":"Tu es un agent de développement. Utilise les outils disponibles pour examiner les fichiers avant de répondre."},{"role":"user","content":"Lis le fichier docker/vllm-secret-entrypoint.sh puis explique son contenu. Ne suppose pas son contenu."}],"tools":[{"type":"function","function":{"name":"read_file","description":"Lit le contenu d’un fichier présent dans le workspace.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Chemin absolu du fichier à lire."}},"required":["path"],"additionalProperties":false}}}],"tool_choice":{"type":"function","function":{"name":"read_file"}},"temperature":0,"max_tokens":500}'
+```
