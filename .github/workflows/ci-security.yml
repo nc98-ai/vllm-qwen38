@@ -41,21 +41,31 @@ jobs:
         if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/checkout@v4
 
-      - name: Initialize CodeQL
+      - name: Detect Python sources
+        id: python_sources
         if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        shell: bash
+        run: |
+          if find . -type f -name '*.py' -not -path './actions-runner/*' -print -quit | grep -q .; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+            echo 'CodeQL skipped: no Python source is tracked by this infrastructure repository.'
+          fi
+
+      - name: Initialize CodeQL
+        if: steps.python_sources.outputs.present == 'true'
         uses: github/codeql-action/init@v4
         with:
           languages: python
 
       - name: Autobuild
-        if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: steps.python_sources.outputs.present == 'true'
         uses: github/codeql-action/autobuild@v4
 
       - name: Perform CodeQL analysis
-        if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: steps.python_sources.outputs.present == 'true'
         uses: github/codeql-action/analyze@v4
-        with:
-          upload: never
 
   pip-audit:
     name: pip-audit (Dependencies)
@@ -100,7 +110,7 @@ jobs:
           exit-code: "1"
 
       - name: Upload Trivy filesystem SARIF
-        if: ${{ vars.ENABLE_CODE_SCANNING == 'true' }}
+        if: ${{ always() && vars.ENABLE_CODE_SCANNING == 'true' && hashFiles('trivy-fs.sarif') != '' && github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-fs.sarif
@@ -121,7 +131,7 @@ jobs:
           exit-code: "1"
 
       - name: Upload Trivy image SARIF
-        if: ${{ hashFiles('Dockerfile') != '' && vars.ENABLE_CODE_SCANNING == 'true' }}
+        if: ${{ always() && hashFiles('Dockerfile') != '' && hashFiles('trivy-image.sarif') != '' && vars.ENABLE_CODE_SCANNING == 'true' && github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-image.sarif

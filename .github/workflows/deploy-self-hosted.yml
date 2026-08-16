@@ -17,7 +17,7 @@ on:
         type: choice
         options:
           - ENV_BETA-OPTNC
-          - ENV_QUL-OPTNC          
+          - ENV_QUL-OPTNC
           - ENV_PRD-OPTNC
       network_name:
         description: Override the Docker network name (optional)
@@ -28,6 +28,10 @@ on:
         required: false
         type: boolean
         default: false
+
+concurrency:
+  group: deploy-vllm-qwen38-${{ inputs.target_env }}
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -71,6 +75,7 @@ jobs:
           GPU_MEMORY_UTILIZATION_VAR: ${{ vars.GPU_MEMORY_UTILIZATION }}
           VLLM_HTTPS_HOST_PORT_VAR: ${{ vars.VLLM_HTTPS_HOST_PORT }}
           VLLM_BIND_ADDRESS_VAR: ${{ vars.VLLM_BIND_ADDRESS }}
+          HF_CACHE_VOLUME_NAME_VAR: ${{ vars.HF_CACHE_VOLUME_NAME }}
           NETWORK_NAME_INPUT: ${{ inputs.network_name }}
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
@@ -84,6 +89,7 @@ jobs:
 
           network_name="${NETWORK_NAME_INPUT:-vllm-qwen38-network-${deploy_env_name}}"
           bind_address="${VLLM_BIND_ADDRESS_VAR:-127.0.0.1}"
+          hf_cache_volume_name="${HF_CACHE_VOLUME_NAME_VAR:-vllm-qwen38-huggingface-cache}"
 
           export ENV_NAME="${deploy_env_name}"
           export NETWORK_NAME="${network_name}"
@@ -94,27 +100,32 @@ jobs:
           export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION_VAR}"
           export VLLM_HTTPS_HOST_PORT="${VLLM_HTTPS_HOST_PORT_VAR}"
           export VLLM_BIND_ADDRESS="${bind_address}"
+          export HF_CACHE_VOLUME_NAME="${hf_cache_volume_name}"
           bash scripts/validate-deploy-config.sh
 
-          echo "DEPLOY_ENV_NAME=${deploy_env_name}" >> "$GITHUB_ENV"
-          echo "DEPLOY_STACK_DIR=${REPO_NAME}-${deploy_env_name}" >> "$GITHUB_ENV"
-          echo "NETWORK_NAME=${network_name}" >> "$GITHUB_ENV"
-          echo "MODEL_NAME=${MODEL_NAME_VAR}" >> "$GITHUB_ENV"
-          echo "MODEL_REVISION=${MODEL_REVISION_VAR}" >> "$GITHUB_ENV"
-          echo "TENSOR_PARALLEL_SIZE=${TENSOR_PARALLEL_SIZE_VAR}" >> "$GITHUB_ENV"
-          echo "MAX_MODEL_LEN=${MAX_MODEL_LEN_VAR}" >> "$GITHUB_ENV"
-          echo "GPU_MEMORY_UTILIZATION=${GPU_MEMORY_UTILIZATION_VAR}" >> "$GITHUB_ENV"
-          echo "VLLM_HTTPS_HOST_PORT=${VLLM_HTTPS_HOST_PORT_VAR}" >> "$GITHUB_ENV"
-          echo "VLLM_BIND_ADDRESS=${bind_address}" >> "$GITHUB_ENV"
+          {
+            echo "DEPLOY_ENV_NAME=${deploy_env_name}"
+            echo "DEPLOY_STACK_DIR=${REPO_NAME}-${deploy_env_name}"
+            echo "NETWORK_NAME=${network_name}"
+            echo "MODEL_NAME=${MODEL_NAME_VAR}"
+            echo "MODEL_REVISION=${MODEL_REVISION_VAR}"
+            echo "TENSOR_PARALLEL_SIZE=${TENSOR_PARALLEL_SIZE_VAR}"
+            echo "MAX_MODEL_LEN=${MAX_MODEL_LEN_VAR}"
+            echo "GPU_MEMORY_UTILIZATION=${GPU_MEMORY_UTILIZATION_VAR}"
+            echo "VLLM_HTTPS_HOST_PORT=${VLLM_HTTPS_HOST_PORT_VAR}"
+            echo "VLLM_BIND_ADDRESS=${bind_address}"
+            echo "HF_CACHE_VOLUME_NAME=${hf_cache_volume_name}"
+          } >> "$GITHUB_ENV"
 
       - name: Resolve persistent deploy directories
         shell: bash
         run: |
           set -Eeuo pipefail
-          echo "DEPLOY_CONTENT_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}" >> "$GITHUB_ENV"
-          echo "RUNTIME_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/runtime" >> "$GITHUB_ENV"
-          echo "COMPOSE_OVERRIDE_PATH=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/docker-compose.selfhosted.vllm.override.yml" >> "$GITHUB_ENV"
-          echo "HF_CACHE_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/huggingface-cache" >> "$GITHUB_ENV"
+          {
+            echo "DEPLOY_CONTENT_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}"
+            echo "RUNTIME_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/runtime"
+            echo "COMPOSE_OVERRIDE_PATH=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/docker-compose.selfhosted.vllm.override.yml"
+          } >> "$GITHUB_ENV"
 
       - name: Log runner user context
         shell: bash
@@ -134,11 +145,10 @@ jobs:
             "$DEPLOY_CONTENT_DIR"
             "$RUNTIME_DIR"
             "$RUNTIME_DIR/secrets"
-            "$HF_CACHE_DIR"
           )
 
           mkdir -p "${managed_dirs[@]}"
-          chmod 700 "$DEPLOY_CONTENT_DIR" "$RUNTIME_DIR" "$RUNTIME_DIR/secrets" "$HF_CACHE_DIR"
+          chmod 700 "$DEPLOY_CONTENT_DIR" "$RUNTIME_DIR" "$RUNTIME_DIR/secrets"
 
       - name: Prepare secrets files
         env:
@@ -162,7 +172,6 @@ jobs:
             printf '%s\n' 'services:'
             printf '%s\n' '  vllm:'
             printf '%s\n' '    volumes:'
-            printf '%s\n' "      - ${HF_CACHE_DIR}:/root/.cache/huggingface"
             printf '%s\n' "      - ${RUNTIME_DIR}/vllm-secret-entrypoint.sh:/usr/local/bin/vllm-secret-entrypoint.sh:ro"
             printf '%s\n' 'secrets:'
             printf '%s\n' '  VLLM_SSL_CERT:'
@@ -191,6 +200,22 @@ jobs:
         run: |
           set -Eeuo pipefail
 
+          # Eviter qu'une ancienne unite Quadlet recree le conteneur pendant
+          # le basculement vers Compose.
+          quadlet_units=(
+            "vllm-qwen.service"
+            "vllm-qwen38.service"
+            "vllm-qwen-network.service"
+            "vllm-qwen38-network.service"
+            "vllm-qwen-${ENV_NAME}.service"
+            "vllm-qwen-${ENV_NAME}-network.service"
+            "vllm-qwen38-${ENV_NAME}.service"
+            "vllm-qwen38-${ENV_NAME}-network.service"
+          )
+          for unit in "${quadlet_units[@]}"; do
+            systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
+          done
+
           containers=(
             "vllm_qwen-${ENV_NAME}"
             "vllm_qwen38-${ENV_NAME}"
@@ -213,11 +238,12 @@ jobs:
           VLLM_HTTPS_HOST_PORT: ${{ env.VLLM_HTTPS_HOST_PORT }}
           VLLM_BIND_ADDRESS: ${{ env.VLLM_BIND_ADDRESS }}
           NETWORK_NAME: ${{ env.NETWORK_NAME }}
+          HF_CACHE_VOLUME_NAME: ${{ env.HF_CACHE_VOLUME_NAME }}
         run: |
           set -euo pipefail
           # En vidant l'ID de tracking, le Runner GitHub ignorera ces processus à la fin du job
           export RUNNER_TRACKING_ID=""
-          
+
           podman compose \
             -f "$COMPOSE_FILE_PATH" \
             -f "$COMPOSE_OVERRIDE_PATH" \

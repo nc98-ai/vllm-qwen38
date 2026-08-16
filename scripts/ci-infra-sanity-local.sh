@@ -79,11 +79,11 @@ print_install_hints() {
   cat >&2 <<'EOF'
 Install hints:
 - Debian/Ubuntu:
-  sudo apt-get update && sudo apt-get install -y shellcheck yamllint
+  sudo apt-get update && sudo apt-get install -y gettext-base shellcheck yamllint
 - RHEL/Rocky/Fedora:
-  sudo dnf install -y ShellCheck yamllint
+  sudo dnf install -y gettext ShellCheck yamllint
 - Arch:
-  sudo pacman -S --needed shellcheck yamllint
+  sudo pacman -S --needed shellcheck yamllint gettext
 
 If yamllint is unavailable in your package manager:
   python3 -m pip install --user yamllint
@@ -100,7 +100,7 @@ else
 fi
 
 missing=0
-for cmd in find openssl; do
+for cmd in envsubst find openssl; do
   if ! require_cmd "${cmd}"; then
     missing=1
   fi
@@ -126,16 +126,32 @@ run_shellcheck "${shell_files[@]}"
 log "YAML lint"
 run_yamllint
 
+log "Configuration consistency"
+bash scripts/ci-config-consistency.sh
+
 log "Compose config validation"
 ENV_NAME=ci \
 NETWORK_NAME=vllm-qwen38-network-ci \
 MODEL_REVISION=main \
 MODEL_NAME=Qwen/Qwen3.8-27B-FP8 \
-TENSOR_PARALLEL_SIZE=4 \
-MAX_MODEL_LEN=4096 \
-GPU_MEMORY_UTILIZATION=0.90 \
+TENSOR_PARALLEL_SIZE=1 \
+MAX_MODEL_LEN=131072 \
+GPU_MEMORY_UTILIZATION=0.6 \
 VLLM_HTTPS_HOST_PORT=4446 \
 VLLM_BIND_ADDRESS=127.0.0.1 \
+HF_CACHE_VOLUME_NAME=vllm-qwen38-huggingface-cache \
+bash scripts/validate-deploy-config.sh
+
+ENV_NAME=ci \
+NETWORK_NAME=vllm-qwen38-network-ci \
+MODEL_REVISION=main \
+MODEL_NAME=Qwen/Qwen3.8-27B-FP8 \
+TENSOR_PARALLEL_SIZE=1 \
+MAX_MODEL_LEN=131072 \
+GPU_MEMORY_UTILIZATION=0.6 \
+VLLM_HTTPS_HOST_PORT=4446 \
+VLLM_BIND_ADDRESS=127.0.0.1 \
+HF_CACHE_VOLUME_NAME=vllm-qwen38-huggingface-cache \
 "${COMPOSE_CMD[@]}" -f docker/docker-compose-vllm.yml config -q
 
 log "Runtime secret preparation"
@@ -179,19 +195,53 @@ done
 
 log "Quadlet rendering"
 # shellcheck disable=SC2016
-quadlet_subst_vars="$(printf '%s' '${ENV_NAME} ${NETWORK_NAME} ${MODEL_NAME} ${MODEL_REVISION} ${TENSOR_PARALLEL_SIZE} ${MAX_MODEL_LEN} ${GPU_MEMORY_UTILIZATION} ${VLLM_HTTPS_HOST_PORT} ${VLLM_BIND_ADDRESS} ${RUNTIME_DIR} ${HF_CACHE_DIR}')"
+quadlet_subst_vars="$(printf '%s' '${ENV_NAME} ${NETWORK_NAME} ${MODEL_NAME} ${MODEL_REVISION} ${TENSOR_PARALLEL_SIZE} ${MAX_MODEL_LEN} ${GPU_MEMORY_UTILIZATION} ${VLLM_HTTPS_HOST_PORT} ${VLLM_BIND_ADDRESS} ${RUNTIME_DIR} ${HF_CACHE_VOLUME_NAME}')"
+rendered_quadlet_dir="${tmp_dir}/quadlets"
+rendered_quadlet="${rendered_quadlet_dir}/vllm-qwen38-ci.container"
+rendered_network="${rendered_quadlet_dir}/vllm-qwen38-ci.network"
+mkdir -p "${rendered_quadlet_dir}"
 ENV_NAME=ci \
 NETWORK_NAME=vllm-qwen38-network-ci \
 MODEL_REVISION=main \
 MODEL_NAME=Qwen/Qwen3.8-27B-FP8 \
-TENSOR_PARALLEL_SIZE=4 \
-MAX_MODEL_LEN=4096 \
-GPU_MEMORY_UTILIZATION=0.90 \
+TENSOR_PARALLEL_SIZE=1 \
+MAX_MODEL_LEN=131072 \
+GPU_MEMORY_UTILIZATION=0.6 \
 VLLM_HTTPS_HOST_PORT=4446 \
 VLLM_BIND_ADDRESS=127.0.0.1 \
 RUNTIME_DIR="${RUNTIME_DIR}" \
-HF_CACHE_DIR="${tmp_dir}/hf-cache" \
+HF_CACHE_VOLUME_NAME=vllm-qwen38-huggingface-cache \
 envsubst "${quadlet_subst_vars}" \
-  < docker/quadlets/vllm-qwen38.container.template >/dev/null
+  < docker/quadlets/vllm-qwen38.container.template >"${rendered_quadlet}"
+
+ENV_NAME=ci \
+NETWORK_NAME=vllm-qwen38-network-ci \
+envsubst "${quadlet_subst_vars}" \
+  < docker/quadlets/vllm-qwen38.network.template >"${rendered_network}"
+
+# shellcheck disable=SC2016
+if grep -Fq '${' "${rendered_quadlet}"; then
+  echo "Unresolved variable remains in rendered Quadlet: ${rendered_quadlet}" >&2
+  exit 1
+fi
+
+for expected in \
+  'Volume=vllm-qwen38-huggingface-cache:/root/.cache/huggingface:rw' \
+  '--enable-auto-tool-choice' \
+  '--tool-call-parser qwen3_xml' \
+  '--tensor-parallel-size 1' \
+  '--max-model-len 131072'
+do
+  if ! grep -Fq -- "${expected}" "${rendered_quadlet}"; then
+    echo "Missing rendered Quadlet value: ${expected}" >&2
+    exit 1
+  fi
+done
+
+quadlet_generator="/usr/lib/systemd/user-generators/podman-user-generator"
+if [[ -x "${quadlet_generator}" ]]; then
+  QUADLET_UNIT_DIRS="${rendered_quadlet_dir}" \
+    "${quadlet_generator}" --user --dryrun >/dev/null
+fi
 
 log "All checks passed. No running service was stopped or redeployed."

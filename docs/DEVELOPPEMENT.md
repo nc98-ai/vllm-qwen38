@@ -42,11 +42,13 @@ Le workflow self-hosted utilise `docker/podman compose`. Il fait les operations 
 7. validation de `GPU_MEMORY_UTILIZATION`
 8. validation de `VLLM_HTTPS_HOST_PORT`
 9. validation de `VLLM_BIND_ADDRESS`
-10. creation des repertoires persistants de runtime
-11. preparation des secrets
-12. generation d'un fichier d'override `docker-compose`
-13. suppression ciblee des conteneurs du stack courant
-14. redeploiement avec `docker compose`
+10. validation de `HF_CACHE_VOLUME_NAME`
+11. creation des repertoires persistants de runtime
+12. preparation des secrets
+13. generation d'un fichier d'override `docker-compose`
+14. arret d'une eventuelle unite Quadlet concurrente
+15. suppression ciblee des conteneurs du stack courant
+16. redeploiement avec `docker compose`
 
 ### Workflow quadlet (`deploy-self-hosted.quadlet.yml`)
 
@@ -61,12 +63,14 @@ Le workflow self-hosted `quadlet` fait les operations suivantes :
 7. validation de `GPU_MEMORY_UTILIZATION`
 8. validation de `VLLM_HTTPS_HOST_PORT`
 9. validation de `VLLM_BIND_ADDRESS`
-10. creation des repertoires persistants de runtime
-11. preparation des secrets
-12. generation des fichiers quadlet depuis les templates dans `docker/quadlets`
-13. `systemctl --user daemon-reload`
-14. redemarrage du service `vllm-qwen38-<ENV_NAME>.service`
-15. verification post-deploiement via appel HTTPS local
+10. validation de `HF_CACHE_VOLUME_NAME`
+11. creation des repertoires persistants de runtime
+12. preparation des secrets
+13. arret des anciennes unites et suppression d'un eventuel conteneur Compose
+14. generation des fichiers quadlet depuis les templates dans `docker/quadlets`
+15. `systemctl --user daemon-reload`
+16. redemarrage du service `vllm-qwen38-<ENV_NAME>.service`
+17. verification post-deploiement via appel HTTPS local
 
 Important :
 les variables `vars.*` et secrets `secrets.*` utilises par `deploy-self-hosted.quadlet.yml`
@@ -76,13 +80,18 @@ proviennent de l'environnement GitHub selectionne au lancement du workflow.
 
 La CI infra est definie dans `.github/workflows/ci-infra-sanity.yml`.
 Elle peut aussi etre executee localement via `bash scripts/ci-infra-sanity-local.sh`.
+Le workflow `ci-infra-sanity.yml` appelle directement ce meme script pour eviter
+toute divergence entre les controles locaux et GitHub Actions.
 
 ### Ce que la CI verifie
 
 1. validite des scripts shell via `shellcheck`
 2. validite YAML sur `.github/workflows` et `docker/docker-compose-vllm.yml`
-3. resolution correcte du fichier compose via `compose config -q`
-4. generation locale de fixtures TLS minimales pour les tests
+3. validation des variables de deploiement
+4. resolution correcte du fichier compose via `compose config -q`
+5. generation locale de fixtures TLS minimales pour les tests
+6. rendu du template Quadlet
+7. coherence des options entre Compose, Quadlet et workflows
 
 ## Variables GitHub attendues
 
@@ -96,6 +105,7 @@ Elle peut aussi etre executee localement via `bash scripts/ci-infra-sanity-local
 - `GPU_MEMORY_UTILIZATION`
 - `VLLM_BIND_ADDRESS`
 - `VLLM_HTTPS_HOST_PORT`
+- `HF_CACHE_VOLUME_NAME` (optionnelle, valeur par defaut `vllm-qwen38-huggingface-cache`)
 
 ### Secrets GitHub
 
@@ -120,7 +130,7 @@ Le mode quadlet reste epingle sur `docker.io/vllm/vllm-openai:qwen38-x86_64-cu13
 Le cache Hugging Face depend du mode de lancement :
 
 - en compose local, il utilise le volume nomme `${HF_CACHE_VOLUME_NAME:-vllm-qwen38-huggingface-cache}`
-- via les workflows et quadlets, il est monte depuis `~/SELFHOSTEDRUNNERS/<nom_depot>-<ENV_NAME>/huggingface-cache`
+- via les workflows et quadlets, il reutilise ce meme volume nomme Podman
 
 ## Points d'attention en developpement
 

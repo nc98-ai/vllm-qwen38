@@ -22,50 +22,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y shellcheck yamllint
+          sudo apt-get install -y gettext-base shellcheck yamllint
 
-      - name: ShellCheck scripts
+      - name: Run infrastructure sanity suite
         run: |
           set -euo pipefail
-          mapfile -t files < <(find . -type f -name "*.sh" \
-            -not -path "./actions-runner/*" \
-            -not -path "./actions-runner/**")
-
-          if [ "${#files[@]}" -gt 0 ]; then
-            shellcheck "${files[@]}"
-          fi
-
-      - name: YAML lint
-        run: |
-          set -euo pipefail
-          yamllint -d '{extends: default, rules: {line-length: disable, truthy: disable, trailing-spaces: disable, document-start: disable, comments-indentation: disable, new-line-at-end-of-file: disable}}' \
-            .github/workflows \
-            docker/docker-compose-vllm.yml
-
-      - name: Validate docker compose definition
-        env:
-          ENV_NAME: ci
-          MODEL_NAME: Qwen/Qwen3.8-27B-FP8
-          MODEL_REVISION: main
-          TENSOR_PARALLEL_SIZE: "4"
-          MAX_MODEL_LEN: "4096"
-          GPU_MEMORY_UTILIZATION: "0.90"
-          VLLM_HTTPS_HOST_PORT: "4446"
-          VLLM_BIND_ADDRESS: "127.0.0.1"
-        run: |
-          set -euo pipefail
-          docker compose -f docker/docker-compose-vllm.yml config -q
-
-      - name: Validate local TLS fixture generation
-        run: |
-          set -euo pipefail
-          tmp_dir="$(mktemp -d)"
-          trap 'rm -rf "${tmp_dir}"' EXIT
-          (
-            cd "${tmp_dir}"
-            bash "${GITHUB_WORKSPACE}/docker/certs/generate-selfsigned-cert.sh" >/dev/null
-          )
-
-          test -s "${tmp_dir}/secrets/VLLM_SSL_KEY"
-          test -s "${tmp_dir}/secrets/VLLM_SSL_CERT"
-          test -s "${tmp_dir}/secrets/VLLM_SSL_FULLCHAIN"
+          bash scripts/ci-infra-sanity-local.sh

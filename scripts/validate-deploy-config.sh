@@ -17,13 +17,15 @@ for name in \
   MAX_MODEL_LEN \
   GPU_MEMORY_UTILIZATION \
   VLLM_HTTPS_HOST_PORT \
-  VLLM_BIND_ADDRESS
+  VLLM_BIND_ADDRESS \
+  HF_CACHE_VOLUME_NAME
 do
   [[ -n "${!name:-}" ]] || fail "${name} is required"
 done
 
 [[ "${ENV_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || fail "ENV_NAME contains unsupported characters"
 [[ "${NETWORK_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || fail "NETWORK_NAME contains unsupported characters"
+[[ "${HF_CACHE_VOLUME_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || fail "HF_CACHE_VOLUME_NAME contains unsupported characters"
 [[ "${MODEL_NAME}" == "${EXPECTED_MODEL_NAME}" ]] || fail "MODEL_NAME must be ${EXPECTED_MODEL_NAME}"
 [[ "${MODEL_REVISION}" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "MODEL_REVISION contains unsupported characters"
 [[ "${TENSOR_PARALLEL_SIZE}" =~ ^[1-9][0-9]*$ ]] || fail "TENSOR_PARALLEL_SIZE must be a positive integer"

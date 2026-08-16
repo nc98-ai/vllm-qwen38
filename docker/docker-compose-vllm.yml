@@ -32,7 +32,7 @@ services:
       - "qwen3"
       - "--enable-auto-tool-choice"
       - "--tool-call-parser"
-      - "qwen3_xml"   
+      - "qwen3_xml"
       - "--default-chat-template-kwargs"
       - '{"enable_thinking": false}'
       - "--tensor-parallel-size"
@@ -61,12 +61,12 @@ services:
       timeout: 10s
       retries: 20
       start_period: 30m
-      
+
     # Volume pour la persistance du cache Hugging Face
     volumes:
-      - huggingface-cache:/root/.cache/huggingface # pour stockage sur partition avec plus d'espace libre
+      - huggingface-cache:/root/.cache/huggingface  # pour stockage sur partition avec plus d'espace libre
       - ./vllm-secret-entrypoint.sh:/usr/local/bin/vllm-secret-entrypoint.sh:ro
-      
+
     # Configuration pour l'accès aux GPUs NVIDIA
     deploy:
       resources:

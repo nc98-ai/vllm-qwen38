@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # Les motifs controles contiennent des variables litterales.
 set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -59,6 +60,8 @@ check_not_contains "docker/quadlets/vllm-qwen38.container.template" "VLLM_SSL_KE
 for flag in \
   '--language-model-only' \
   '--reasoning-parser' \
+  '--enable-auto-tool-choice' \
+  '--tool-call-parser' \
   '--default-chat-template-kwargs' \
   '--tensor-parallel-size' \
   '--gpu-memory-utilization' \
@@ -70,6 +73,41 @@ do
   check_contains "docker/quadlets/vllm-qwen38.container.template" "${flag}" \
     "Les options de demarrage vLLM du quadlet doivent rester alignees"
 done
+
+check_contains "docker/docker-compose-vllm.yml" 'name: ${HF_CACHE_VOLUME_NAME:-vllm-qwen38-huggingface-cache}' \
+  "Le compose doit utiliser le volume nomme valide pour le cache Hugging Face"
+check_contains "docker/quadlets/vllm-qwen38.container.template" 'Volume=${HF_CACHE_VOLUME_NAME}:/root/.cache/huggingface:rw' \
+  "Le quadlet doit utiliser le meme volume nomme pour le cache Hugging Face"
+check_not_contains ".github/workflows/deploy-self-hosted.yml" 'HF_CACHE_DIR=' \
+  "Le workflow compose ne doit pas remplacer le volume nomme par un bind mount"
+check_not_contains ".github/workflows/deploy-self-hosted.quadlet.yml" 'HF_CACHE_DIR=' \
+  "Le workflow quadlet ne doit pas remplacer le volume nomme par un bind mount"
+check_contains ".github/workflows/ci-infra-sanity.yml" 'bash scripts/ci-infra-sanity-local.sh' \
+  "La CI GitHub doit executer la meme suite que la CI locale"
+check_contains "scripts/ci-infra-sanity-local.sh" 'TENSOR_PARALLEL_SIZE=1' \
+  "La CI locale doit refleter le deploiement valide sur un GPU"
+check_contains "scripts/ci-infra-sanity-local.sh" 'MAX_MODEL_LEN=131072' \
+  "La CI locale doit refleter la longueur de contexte validee"
+check_contains ".github/workflows/deploy-self-hosted.yml" 'systemctl --user disable --now "$unit"' \
+  "Le workflow compose doit arreter les anciennes unites Quadlet"
+check_contains ".github/workflows/deploy-self-hosted.quadlet.yml" 'podman rm -f "vllm_qwen38-${ENV_NAME}"' \
+  "Le workflow quadlet doit supprimer un ancien conteneur Compose"
+check_contains ".github/workflows/deploy-self-hosted.yml" 'group: deploy-vllm-qwen38-${{ inputs.target_env }}' \
+  "Le workflow compose doit serialiser les deploiements par environnement"
+check_contains ".github/workflows/deploy-self-hosted.quadlet.yml" 'group: deploy-vllm-qwen38-${{ inputs.target_env }}' \
+  "Le workflow quadlet doit partager le verrou de deploiement"
+check_contains ".github/workflows/ci-workflow-lint.yml" 'uses: docker://rhysd/actionlint:1.7.11' \
+  "Le lint des workflows doit utiliser une version explicite d'actionlint"
+check_not_contains ".github/workflows/ci-security.yml" 'upload: never' \
+  "CodeQL doit publier ses resultats quand l'analyse est active"
+check_contains "README.md" 'MAX_MODEL_LEN=131072' \
+  "Le README doit documenter la longueur de contexte validee"
+check_contains "README.md" 'vllm-qwen38-huggingface-cache' \
+  "Le README doit documenter le volume de cache partage"
+check_contains "README.md" 'CODEX_EXPECT_AUTH_REQUIRED=0' \
+  "Le README doit documenter le controle d'authentification du test Codex"
+check_contains "scripts/test-codex-vibecoding.sh" 'attendu 401 ou 403' \
+  "Le test Codex doit verifier le refus des requetes sans cle"
 
 for file in \
   "docker/docker-compose-vllm.yml" \

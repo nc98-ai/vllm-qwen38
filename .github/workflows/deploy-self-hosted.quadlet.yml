@@ -14,13 +14,18 @@ on:
         type: choice
         options:
           - ENV_BETA-OPTNC
-          - ENV_QUL-OPTNC          
+          - ENV_QUL-OPTNC
           - ENV_PRD-OPTNC
       force_friday:
         description: "Forcer le déploiement malgré le vendredi (URGENCE UNIQUEMENT)"
         required: false
         type: boolean
         default: false
+
+concurrency:
+  group: deploy-vllm-qwen38-${{ inputs.target_env }}
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: self-hosted
@@ -37,8 +42,9 @@ jobs:
         env:
           FORCE_FRIDAY: ${{ inputs.force_friday }}
         run: |
+          set -Eeuo pipefail
           JOUR_ACTUEL=$(date +%u)
-          
+
           if [ "$JOUR_ACTUEL" -eq 5 ] && [ "$FORCE_FRIDAY" != "true" ]; then
             echo "❌ Règlement entreprise : Déploiement interdit le vendredi."
             echo "Pour forcer ce déploiement en cas d'urgence, cochez l'option"
@@ -63,6 +69,7 @@ jobs:
           GPU_MEMORY_UTILIZATION_VAR: ${{ vars.GPU_MEMORY_UTILIZATION }}
           VLLM_HTTPS_HOST_PORT_VAR: ${{ vars.VLLM_HTTPS_HOST_PORT }}
           VLLM_BIND_ADDRESS_VAR: ${{ vars.VLLM_BIND_ADDRESS }}
+          HF_CACHE_VOLUME_NAME_VAR: ${{ vars.HF_CACHE_VOLUME_NAME }}
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
           set -Eeuo pipefail
@@ -70,6 +77,7 @@ jobs:
           deploy_env_name="${ENV_NAME_VAR:-${TARGET_ENV}}"
           network_name="vllm-qwen38-network-${deploy_env_name}"
           bind_address="${VLLM_BIND_ADDRESS_VAR:-127.0.0.1}"
+          hf_cache_volume_name="${HF_CACHE_VOLUME_NAME_VAR:-vllm-qwen38-huggingface-cache}"
 
           export ENV_NAME="${deploy_env_name}"
           export NETWORK_NAME="${network_name}"
@@ -80,18 +88,22 @@ jobs:
           export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION_VAR}"
           export VLLM_HTTPS_HOST_PORT="${VLLM_HTTPS_HOST_PORT_VAR}"
           export VLLM_BIND_ADDRESS="${bind_address}"
+          export HF_CACHE_VOLUME_NAME="${hf_cache_volume_name}"
           bash scripts/validate-deploy-config.sh
 
-          echo "DEPLOY_ENV_NAME=${deploy_env_name}" >> "$GITHUB_ENV"
-          echo "DEPLOY_STACK_DIR=${REPO_NAME}-${deploy_env_name}" >> "$GITHUB_ENV"
-          echo "NETWORK_NAME=${network_name}" >> "$GITHUB_ENV"
-          echo "MODEL_NAME=${MODEL_NAME_VAR}" >> "$GITHUB_ENV"
-          echo "MODEL_REVISION=${MODEL_REVISION_VAR}" >> "$GITHUB_ENV"
-          echo "TENSOR_PARALLEL_SIZE=${TENSOR_PARALLEL_SIZE_VAR}" >> "$GITHUB_ENV"
-          echo "MAX_MODEL_LEN=${MAX_MODEL_LEN_VAR}" >> "$GITHUB_ENV"
-          echo "GPU_MEMORY_UTILIZATION=${GPU_MEMORY_UTILIZATION_VAR}" >> "$GITHUB_ENV"
-          echo "VLLM_HTTPS_HOST_PORT=${VLLM_HTTPS_HOST_PORT_VAR}" >> "$GITHUB_ENV"
-          echo "VLLM_BIND_ADDRESS=${bind_address}" >> "$GITHUB_ENV"
+          {
+            echo "DEPLOY_ENV_NAME=${deploy_env_name}"
+            echo "DEPLOY_STACK_DIR=${REPO_NAME}-${deploy_env_name}"
+            echo "NETWORK_NAME=${network_name}"
+            echo "MODEL_NAME=${MODEL_NAME_VAR}"
+            echo "MODEL_REVISION=${MODEL_REVISION_VAR}"
+            echo "TENSOR_PARALLEL_SIZE=${TENSOR_PARALLEL_SIZE_VAR}"
+            echo "MAX_MODEL_LEN=${MAX_MODEL_LEN_VAR}"
+            echo "GPU_MEMORY_UTILIZATION=${GPU_MEMORY_UTILIZATION_VAR}"
+            echo "VLLM_HTTPS_HOST_PORT=${VLLM_HTTPS_HOST_PORT_VAR}"
+            echo "VLLM_BIND_ADDRESS=${bind_address}"
+            echo "HF_CACHE_VOLUME_NAME=${hf_cache_volume_name}"
+          } >> "$GITHUB_ENV"
           echo "Resolved ENV_NAME=${deploy_env_name}"
           echo "Resolved NETWORK_NAME=${network_name}"
           echo "Resolved DEPLOY_STACK_DIR=${REPO_NAME}-${deploy_env_name}"
@@ -100,12 +112,13 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          echo "DEPLOY_CONTENT_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}" >> "$GITHUB_ENV"
-          echo "RUNTIME_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/runtime" >> "$GITHUB_ENV"
-          echo "HF_CACHE_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/huggingface-cache" >> "$GITHUB_ENV"
+          {
+            echo "DEPLOY_CONTENT_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}"
+            echo "RUNTIME_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/runtime"
+          } >> "$GITHUB_ENV"
           echo "Resolved DEPLOY_CONTENT_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}"
           echo "Resolved RUNTIME_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/runtime"
-          echo "Resolved HF_CACHE_DIR=${HOME}/SELFHOSTEDRUNNERS/${DEPLOY_STACK_DIR}/huggingface-cache"
+          echo "Resolved HF_CACHE_VOLUME_NAME=${HF_CACHE_VOLUME_NAME}"
 
       - name: Log runner user context
         shell: bash
@@ -125,11 +138,10 @@ jobs:
             "$DEPLOY_CONTENT_DIR"
             "$RUNTIME_DIR"
             "$RUNTIME_DIR/secrets"
-            "$HF_CACHE_DIR"
           )
 
           mkdir -p "${managed_dirs[@]}"
-          chmod 700 "$DEPLOY_CONTENT_DIR" "$RUNTIME_DIR" "$RUNTIME_DIR/secrets" "$HF_CACHE_DIR"
+          chmod 700 "$DEPLOY_CONTENT_DIR" "$RUNTIME_DIR" "$RUNTIME_DIR/secrets"
 
       - name: Prepare secrets files
         env:
@@ -156,11 +168,11 @@ jobs:
           VLLM_HTTPS_HOST_PORT: ${{ env.VLLM_HTTPS_HOST_PORT }}
           VLLM_BIND_ADDRESS: ${{ env.VLLM_BIND_ADDRESS }}
           RUNTIME_DIR: ${{ env.RUNTIME_DIR }}
-          HF_CACHE_DIR: ${{ env.HF_CACHE_DIR }}
+          HF_CACHE_VOLUME_NAME: ${{ env.HF_CACHE_VOLUME_NAME }}
         shell: bash
         run: |
           set -euo pipefail
-          
+
           QUADLET_DIR="$HOME/.config/containers/systemd"
           mkdir -p "$QUADLET_DIR"
 
@@ -172,6 +184,8 @@ jobs:
             "vllm-qwen38-network.service"
             "vllm-qwen-${ENV_NAME}.service"
             "vllm-qwen-${ENV_NAME}-network.service"
+            "vllm-qwen38-${ENV_NAME}.service"
+            "vllm-qwen38-${ENV_NAME}-network.service"
           )
           for unit in "${legacy_units[@]}"; do
             systemctl --user stop "$unit" >/dev/null 2>&1 || true
@@ -184,18 +198,24 @@ jobs:
             "$QUADLET_DIR/vllm-qwen-${ENV_NAME}.container" \
             "$QUADLET_DIR/vllm-qwen38.network" \
             "$QUADLET_DIR/vllm-qwen38.container"
-          
+
+          # Supprimer un eventuel conteneur gere auparavant par Compose.
+          if podman container inspect "vllm_qwen38-${ENV_NAME}" >/dev/null 2>&1; then
+            podman rm -f "vllm_qwen38-${ENV_NAME}"
+          fi
+
           # On ajoute -${ENV_NAME} dans le nom du fichier de DESTINATION
           # IMPORTANT: limiter envsubst aux variables attendues pour éviter
           # d'effacer des variables shell (ex: $$status) utilisées dans ExecStartPre.
-          SUBST_VARS='${ENV_NAME} ${NETWORK_NAME} ${MODEL_NAME} ${MODEL_REVISION} ${TENSOR_PARALLEL_SIZE} ${MAX_MODEL_LEN} ${GPU_MEMORY_UTILIZATION} ${VLLM_HTTPS_HOST_PORT} ${VLLM_BIND_ADDRESS} ${RUNTIME_DIR} ${HF_CACHE_DIR}'
+          # shellcheck disable=SC2016
+          SUBST_VARS='${ENV_NAME} ${NETWORK_NAME} ${MODEL_NAME} ${MODEL_REVISION} ${TENSOR_PARALLEL_SIZE} ${MAX_MODEL_LEN} ${GPU_MEMORY_UTILIZATION} ${VLLM_HTTPS_HOST_PORT} ${VLLM_BIND_ADDRESS} ${RUNTIME_DIR} ${HF_CACHE_VOLUME_NAME}'
           envsubst "${SUBST_VARS}" < docker/quadlets/vllm-qwen38.network.template > "$QUADLET_DIR/vllm-qwen38-${ENV_NAME}.network"
           envsubst "${SUBST_VARS}" < docker/quadlets/vllm-qwen38.container.template > "$QUADLET_DIR/vllm-qwen38-${ENV_NAME}.container"
-          
+
           systemctl --user daemon-reload
-          
+
           echo "Démarrage des services pour l'environnement : ${ENV_NAME}..."
-          systemctl --user restart vllm-qwen38-${ENV_NAME}.service
+          systemctl --user restart "vllm-qwen38-${ENV_NAME}.service"
 
       - name: Post-deploy port diagnostics
         env:
@@ -225,7 +245,7 @@ jobs:
           if [ "${ok}" -ne 1 ]; then
             echo "Post-deploy check failed after retries. Dumping container logs for ${DEPLOY_ENV_NAME}..." >&2
             echo "--- LOGS VLLM ---"
-            journalctl --user -u vllm-qwen38-${DEPLOY_ENV_NAME}.service --no-pager || true
+            journalctl --user -u "vllm-qwen38-${DEPLOY_ENV_NAME}.service" --no-pager || true
             exit 1
           fi
 
