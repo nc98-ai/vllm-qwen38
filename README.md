@@ -95,6 +95,111 @@ ce qui evite les conflits de conteneur et de port.
 docker compose -f docker/docker-compose-sglang.yml up -d --force-recreate
 ```
 
+### Demarrage automatique de SGLang avec systemd utilisateur
+
+Le script `autostart.sh` lance Compose au premier plan afin que systemd
+supervise directement le conteneur. Installer le script et l'unite systemd :
+
+```bash
+mkdir -p ~/.config/systemd/user
+chmod +x autostart.sh
+cp sglang-qwen38.service ~/.config/systemd/user/
+loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable sglang-qwen38.service
+systemctl --user start sglang-qwen38.service
+```
+
+Verifier l'etat du service et suivre ses logs :
+
+```bash
+systemctl --user status sglang-qwen38.service
+journalctl --user -u sglang-qwen38.service -f
+```
+
+Pour redemarrer ou arreter le service :
+
+```bash
+systemctl --user restart sglang-qwen38.service
+systemctl --user stop sglang-qwen38.service
+```
+
+### Benchmarks
+
+Contexte du benchmark realise le 4 septembre 2026 :
+
+- GPU : NVIDIA A100-SXM4-80GB, 81920 MiB, pilote NVIDIA 595.71.05
+- RAM systeme : 166 GiB, sans swap
+- Image : `docker.io/lmsysorg/sglang:qwen38-27b`
+- SGLang : `0.0.0.dev0+qwen38.27b.g561c8f3`
+- Modele : `Qwen/Qwen3.8-27B-FP8`, revision `017b9c7af6b5689d5dd426a76e0bc077eb5ca20a`
+- Parallelisme tensoriel : `--tp-size 1`
+- Contexte maximal : `--context-length 65536`
+- Cache KV GPU : FP8 `e4m3`, 208927 tokens, environ 6,38 Go
+- HiCache : active avec `--enable-hierarchical-cache`, `--hicache-size 64` et
+  `--hicache-write-policy write_through`
+- HiCache RAM observee : 34,10 Go pour le KV host pool et 30,02 Go pour le
+  cache Mamba hierarchique
+- Memoire statique GPU : `--mem-fraction-static 0.9`
+- Requetes simultanees configurees : `--max-running-requests 64`, limitees en
+  pratique a 7 par le cache Mamba
+- Backend attention : `flashinfer`, prefilling par blocs de 2048 tokens
+
+Les outils utilises sont `curl`, `jq`, `nvidia-smi`, Podman et le benchmark
+officiel SGLang `python3 -m sglang.benchmark.serving`. Les tests curl utilisent
+le certificat autosigne avec `-k` et la cle API locale.
+
+Mesures curl reussies sur `/v1/chat/completions`, avec 19 tokens en entree et 2
+tokens en sortie :
+
+- 5 requetes sequentielles : 125,6 a 132,1 ms par requete
+- 4 requetes simultanees : 351,9 a 353,7 ms par requete, 369 ms au total
+- Les 9 requetes ont repondu en HTTP 200 avec le contenu `OK`
+
+Commande du test sequentiel :
+
+```bash
+payload='{"model":"Qwen/Qwen3.8-27B-FP8","messages":[{"role":"user","content":"Reponds uniquement par OK."}],"temperature":0,"max_tokens":32}'
+key="$(cat secrets/vllm_api_key.txt)"
+for i in 1 2 3 4 5; do
+  curl --fail-with-body -k -sS \
+    -o /tmp/sglang-bench-$i.json \
+    -w "run=$i total=%{time_total}s ttfb=%{time_starttransfer}s http=%{http_code}\\n" \
+    https://127.0.0.1:4446/v1/chat/completions \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer $key" \
+    -d "$payload"
+  jq '{prompt_tokens:.usage.prompt_tokens, completion_tokens:.usage.completion_tokens, total_tokens:.usage.total_tokens}' \
+    /tmp/sglang-bench-$i.json
+done
+```
+
+Commande du test officiel SGLang (16 requetes, 512 tokens en entree, 128 en
+sortie, concurrence 7, 2 requetes de chauffe) :
+
+Cette commande est a executer dans le conteneur `sglang_qwen38-qul` :
+
+```bash
+python3 -m sglang.benchmark.serving \
+  --backend sglang-oai-chat \
+  --base-url https://127.0.0.1:443 \
+  --dataset-name random \
+  --model Qwen/Qwen3.8-27B-FP8 \
+  --tokenizer Qwen/Qwen3.8-27B-FP8 \
+  --random-input-len 512 \
+  --random-output-len 128 \
+  --num-prompts 16 \
+  --max-concurrency 7 \
+  --warmup-requests 2 \
+  --header "Authorization=Bearer $(cat /run/secrets/vllm_api_key)"
+```
+
+Ce benchmark officiel n'a pas produit de debit exploitable dans cette
+configuration, car son client refuse le certificat autosigne HTTPS pendant le
+controle de disponibilite. Les valeurs de debit ci-dessus sont donc les
+mesures curl reussies ; elles ne constituent pas un debit soutenu sur une
+generation longue.
+
 
 ## Verifications fonctionnelles
 

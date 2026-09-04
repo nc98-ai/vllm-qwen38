@@ -1,0 +1,19 @@
+[Unit]
+Description=SGLang Qwen 3.8 inference service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/podman/vllm-qwen38
+Environment=HOME=/opt/podman
+Environment=XDG_RUNTIME_DIR=%t
+Environment=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin
+ExecStart=/opt/podman/vllm-qwen38/autostart.sh
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=infinity
+TimeoutStopSec=120
+
+[Install]
+WantedBy=default.target
