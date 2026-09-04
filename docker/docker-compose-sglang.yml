@@ -1,0 +1,137 @@
+services:
+
+  sglang:
+    image: docker.io/lmsysorg/sglang:qwen38-27b
+    container_name: sglang_qwen38-${ENV_NAME:-dev}
+
+    entrypoint:
+      - /usr/local/bin/sglang-secret-entrypoint.sh
+
+    restart: unless-stopped
+    ipc: host
+
+    networks:
+      - app-network
+
+    ports:
+      - "${VLLM_BIND_ADDRESS:-127.0.0.1}:${VLLM_HTTPS_HOST_PORT:-4446}:443"
+
+    secrets:
+      - vllm_api_key
+      - VLLM_SSL_CERT
+      - VLLM_SSL_KEY
+      - VLLM_SSL_FULLCHAIN
+
+    environment:
+      - SGLANG_API_KEY_FILE=/run/secrets/vllm_api_key
+
+    command:
+      - "--model-path"
+      - "${MODEL_NAME}"
+
+      - "--revision"
+      - "${MODEL_REVISION:-main}"
+
+      - "--reasoning-parser"
+      - "qwen3"
+
+      - "--tool-call-parser"
+      - "qwen3_coder"
+
+      - "--default-chat-template-kwargs"
+      - '{"enable_thinking": false}'
+
+      - "--tp-size"
+      - "${TENSOR_PARALLEL_SIZE}"
+
+      - "--mem-fraction-static"
+      - "0.9"
+
+      - "--max-running-requests"
+      - "64"
+
+      - "--context-length"
+      - "${MAX_MODEL_LEN}"
+
+      - "--kv-cache-dtype"
+      - "fp8_e4m3"
+
+      - "--attention-backend"
+      - "flashinfer"
+
+      - "--chunked-prefill-size"
+      - "2048"
+
+      # Radix cache est activé par défaut dans SGLang.
+
+      # HiCache GPU -> RAM
+      - "--enable-hierarchical-cache"
+
+      - "--hicache-size"
+      - "64"
+
+      - "--hicache-write-policy"
+      - "write_through"
+
+      - "--host"
+      - "0.0.0.0"
+
+      - "--port"
+      - "443"
+
+      - "--ssl-keyfile"
+      - "/run/secrets/VLLM_SSL_KEY"
+
+      - "--ssl-certfile"
+      - "/run/secrets/VLLM_SSL_FULLCHAIN"
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -k -fsS https://127.0.0.1:443/v1/models
+          -H "Authorization: Bearer $$(cat /run/secrets/vllm_api_key)" >/dev/null
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 30m
+
+    volumes:
+      # IMPORTANT : même volume Docker que votre vLLM actuel.
+      # Le cache/model Hugging Face existant est réutilisé.
+      - huggingface-cache:/root/.cache/huggingface
+
+      - ./sglang-secret-entrypoint.sh:/usr/local/bin/sglang-secret-entrypoint.sh:ro
+
+      # - ./sglang-secret-entrypoint.sh:/usr/local/bin/sglang-secret-entrypoint.sh:ro
+
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+
+secrets:
+  VLLM_SSL_CERT:
+    file: ../secrets/VLLM_SSL_CERT
+  VLLM_SSL_KEY:
+    file: ../secrets/VLLM_SSL_KEY
+  VLLM_SSL_FULLCHAIN:
+    file: ../secrets/VLLM_SSL_FULLCHAIN
+  vllm_api_key:
+    file: ../secrets/vllm_api_key.txt
+
+
+networks:
+  app-network:
+    name: ${NETWORK_NAME:-vllm-qwen38-network-dev}
+
+
+volumes:
+  huggingface-cache:
+    # Ne pas changer ce nom :
+    # c'est ce qui permet de réutiliser le cache HF existant de vLLM.
+    name: ${HF_CACHE_VOLUME_NAME:-vllm-qwen38-huggingface-cache}

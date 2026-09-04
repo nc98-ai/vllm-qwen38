@@ -89,6 +89,12 @@ Les deux workflows partagent un verrou par environnement. Lors d'un changement
 de mode, le workflow arrete l'ancien gestionnaire avant de recreer le service,
 ce qui evite les conflits de conteneur et de port.
 
+### Demarrage local de SGLang
+
+```bash
+docker compose -f docker/docker-compose-sglang.yml up -d --force-recreate
+```
+
 
 ## Verifications fonctionnelles
 
@@ -130,6 +136,39 @@ curl -k https://127.0.0.1:$PORT/v1/chat/completions \
     "temperature": 0.2,
     "max_tokens": 200
   }'
+```
+
+### Verifier l'API Responses de SGLang
+
+```bash
+PORT=4446
+curl --fail-with-body -k https://127.0.0.1:$PORT/v1/responses \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $(cat secrets/vllm_api_key.txt)" \
+  -d '{
+    "model": "Qwen/Qwen3.8-27B-FP8",
+    "input": "Reponds simplement : OK",
+    "max_output_tokens": 10
+  }'
+
+# test image
+PORT=4446
+curl --fail-with-body -k https://127.0.0.1:4446/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $(cat secrets/vllm_api_key.txt)" \
+  -d "{
+    \"model\": \"Qwen/Qwen3.8-27B-FP8\",
+    \"messages\": [{
+      \"role\": \"user\",
+      \"content\": [
+        {\"type\": \"text\", \"text\": \"Que vois-tu dans cette image ?\"},
+        {\"type\": \"image_url\", \"image_url\": {
+          \"url\": \"data:image/png;base64,$(base64 -w0 image.png)\"
+        }}
+      ]
+    }],
+    \"max_tokens\": 100
+  }"  
 ```
 
 ### Secret local pour un lancement manuel
