@@ -13,14 +13,8 @@ services:
     networks:
       - app-network
 
-    ports:
-      - "${VLLM_BIND_ADDRESS:-127.0.0.1}:${VLLM_HTTPS_HOST_PORT:-4446}:443"
-
     secrets:
       - vllm_api_key
-      - VLLM_SSL_CERT
-      - VLLM_SSL_KEY
-      - VLLM_SSL_FULLCHAIN
 
     environment:
       - SGLANG_API_KEY_FILE=/run/secrets/vllm_api_key
@@ -48,7 +42,7 @@ services:
       - "0.9"
 
       - "--max-running-requests"
-      - "64"
+      - "7"
 
       - "--context-length"
       - "${MAX_MODEL_LEN}"
@@ -77,19 +71,13 @@ services:
       - "0.0.0.0"
 
       - "--port"
-      - "443"
-
-      - "--ssl-keyfile"
-      - "/run/secrets/VLLM_SSL_KEY"
-
-      - "--ssl-certfile"
-      - "/run/secrets/VLLM_SSL_FULLCHAIN"
+      - "30000"
 
     healthcheck:
       test:
         - CMD-SHELL
         - >-
-          curl -k -fsS https://127.0.0.1:443/v1/models
+          curl -fsS http://127.0.0.1:30000/v1/models
           -H "Authorization: Bearer $$(cat /run/secrets/vllm_api_key)" >/dev/null
       interval: 15s
       timeout: 10s
@@ -113,14 +101,39 @@ services:
               count: all
               capabilities: [gpu]
 
+  haproxy:
+    image: docker.io/library/haproxy:3.2-alpine
+    container_name: haproxy_sglang_qwen38-${ENV_NAME:-dev}
+    restart: unless-stopped
+
+    depends_on:
+      sglang:
+        condition: service_healthy
+
+    networks:
+      - app-network
+
+    ports:
+      - "${VLLM_BIND_ADDRESS:-127.0.0.1}:${VLLM_HTTPS_HOST_PORT:-4446}:8443"
+
+    secrets:
+      - VLLM_SSL_KEY
+      - VLLM_SSL_FULLCHAIN
+
+    entrypoint:
+      - /bin/sh
+      - /usr/local/bin/haproxy-secret-entrypoint.sh
+
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - ./haproxy-secret-entrypoint.sh:/usr/local/bin/haproxy-secret-entrypoint.sh:ro
+
 
 secrets:
-  VLLM_SSL_CERT:
-    file: ../secrets/VLLM_SSL_CERT
   VLLM_SSL_KEY:
-    file: ../secrets/VLLM_SSL_KEY
+    file: ./certs/sli-ia-gen-inf-1-qul.intranet.opt.key
   VLLM_SSL_FULLCHAIN:
-    file: ../secrets/VLLM_SSL_FULLCHAIN
+    file: ./certs/sli-ia-gen-inf-1-qul.intranet.opt.fullchain.crt
   vllm_api_key:
     file: ../secrets/vllm_api_key.txt
 

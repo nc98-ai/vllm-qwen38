@@ -297,6 +297,99 @@ HiCache. Une campagne completement froide doit utiliser `--flush-cache` ou une
 graine differente pour chaque palier. Cette reserve ne change pas le constat
 principal : le debit plafonne clairement a partir de la concurrence 7.
 
+### Terminaison TLS, file d'attente et backpressure HAProxy
+
+HAProxy termine TLS sur le port publie `4446`. SGLang n'est plus publie
+directement et ecoute en HTTP sur le port `30000` du reseau Compose :
+
+```text
+Clients --HTTPS:4446--> HAProxy:8443 --HTTP:30000--> SGLang
+```
+
+#### Benefices
+
+- HAProxy absorbe les pointes courtes de trafic sans envoyer plus de 7
+  requetes simultanees a SGLang ;
+- les requetes excedentaires attendent une place au lieu d'augmenter sans
+  benefice la concurrence du moteur ;
+- la file est bornee en taille et en duree, ce qui empeche une accumulation
+  illimitee et preserve la memoire ainsi que la stabilite du service ;
+- les clients recoivent une erreur explicite en cas de surcharge durable et
+  peuvent reessayer avec un backoff ;
+- la terminaison TLS, la gestion de la file et les statistiques sont
+  centralisees dans HAProxy ;
+- les timeouts longs conservent la compatibilite avec les reponses OpenAI en
+  streaming.
+
+#### Parametrage de la file d'attente et du backpressure
+
+La configuration effective dans `docker/haproxy.cfg` est :
+
+```haproxy
+defaults
+    timeout queue 10s
+    timeout client 15m
+    timeout server 15m
+
+backend sglang_backend
+    server sglang sglang:30000 check init-addr libc,none \
+        maxconn 7 maxqueue 14
+```
+
+- `maxconn 7` autorise au maximum 7 requetes HTTP actives vers SGLang ;
+- `maxqueue 14` conserve au maximum 14 requetes en attente ;
+- `timeout queue 10s` limite a 10 secondes le temps passe dans la file ;
+- lorsque la file contient deja 14 requetes, HAProxy refuse immediatement les
+  nouvelles requetes ;
+- lorsqu'une requete attend plus de 10 secondes, HAProxy la retire de la file ;
+- dans ces deux situations de surcharge, HAProxy repond avec HTTP 503. Cette
+  reponse constitue le backpressure et indique au client qu'il doit ralentir
+  ou reessayer plus tard, de preference avec un delai exponentiel aleatoire ;
+- `--max-running-requests 7` applique la meme limite dans SGLang comme seconde
+  protection.
+
+#### Raison du parametrage
+
+Les limites sont deduites de la campagne de charge 512/128 :
+
+- `maxconn 7` : le debit plafonne a environ 175 tokens de sortie/s a partir de
+  7 requetes actives ;
+- `maxqueue 14` : la file absorbe environ 10 secondes de trafic au debit
+  soutenu mesure de 1,37 requete/s ;
+- `timeout queue 10s` : une requete qui ne trouve pas de place dans ce delai
+  recoit une reponse HTTP 503 ;
+- `--max-running-requests 7` cote SGLang : seconde protection pour eviter une
+  concurrence interne superieure a la capacite utile mesuree ;
+- `timeout client` et `timeout server` a 15 minutes : les generations longues
+  et les reponses en streaming ne sont pas interrompues prematurement.
+
+Le passage de 7 a 12 puis 16 requetes simultanees n'a apporte aucun gain de
+debit : environ 175 tokens de sortie/s dans les trois cas. En revanche, le TTFT
+median est passe de 0,92 seconde a 4,57 puis 8,22 secondes. La latence P99 de
+bout en bout a atteint 14,66 secondes a la concurrence 16. Limiter le moteur a
+7 evite donc de transformer une hausse de charge en attente interne opaque.
+
+Au debit soutenu mesure de 1,37 requete/s, une file de 14 elements represente
+environ 10 secondes de trafic. Cette taille absorbe une pointe breve, tout en
+restant coherente avec `timeout queue 10s`. Une file plus grande masquerait la
+saturation et produirait surtout des TTFT excessifs, sans augmenter le debit du
+GPU.
+
+La cle privee TLS reste un secret Compose. Le conteneur HAProxy assemble le
+certificat complet et la cle dans `/tmp/haproxy/sglang.pem` au demarrage ; ce
+fichier temporaire est limite au conteneur et n'est pas ajoute au depot.
+
+Les fichiers de configuration sont :
+
+```text
+docker/haproxy.cfg
+docker/haproxy-secret-entrypoint.sh
+docker/docker-compose-sglang.yml
+```
+
+HAProxy expose egalement son socket d'administration dans le conteneur sous
+`/tmp/haproxy.sock` pour l'inspection des compteurs de file.
+
 
 ## Verifications fonctionnelles
 
