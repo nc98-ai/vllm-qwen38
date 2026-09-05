@@ -337,14 +337,15 @@ backend sglang_backend
 ```
 
 - `maxconn 7` autorise au maximum 7 requetes HTTP actives vers SGLang ;
-- `maxqueue 14` conserve au maximum 14 requetes en attente ;
+- `maxqueue 14` borne la file associee au serveur HAProxy, mais les tests
+  montrent que des requetes peuvent egalement rester dans la file globale du
+  backend ; ce parametre ne constitue donc pas, dans cette topologie, une
+  limite globale stricte de 14 requetes en attente ;
 - `timeout queue 10s` limite a 10 secondes le temps passe dans la file ;
-- lorsque la file contient deja 14 requetes, HAProxy refuse immediatement les
-  nouvelles requetes ;
 - lorsqu'une requete attend plus de 10 secondes, HAProxy la retire de la file ;
-- dans ces deux situations de surcharge, HAProxy repond avec HTTP 503. Cette
-  reponse constitue le backpressure et indique au client qu'il doit ralentir
-  ou reessayer plus tard, de preference avec un delai exponentiel aleatoire ;
+- HAProxy repond alors avec HTTP 503. Cette reponse constitue le backpressure
+  et indique au client qu'il doit ralentir ou reessayer plus tard, de
+  preference avec un delai exponentiel aleatoire ;
 - `--max-running-requests 7` applique la meme limite dans SGLang comme seconde
   protection.
 
@@ -374,6 +375,47 @@ environ 10 secondes de trafic. Cette taille absorbe une pointe breve, tout en
 restant coherente avec `timeout queue 10s`. Une file plus grande masquerait la
 saturation et produirait surtout des TTFT excessifs, sans augmenter le debit du
 GPU.
+
+#### Tests du seuil de reponse HTTP 503
+
+Des vagues d'appels simultanes ont ete envoyees a l'API HTTPS exposee par
+HAProxy. Les generations de reference utilisent `max_tokens=128` et
+`ignore_eos=true` afin de maintenir une charge comparable entre les requetes.
+
+| Requetes simultanees | HTTP 200 | HTTP 503 | Duree maximale |
+|---------------------:|---------:|---------:|----------------:|
+| 7                    | 7        | 0        | environ 1 s avec sorties courtes |
+| 14                   | 14       | 0        | environ 4 s avec sorties courtes |
+| 21                   | 21       | 0        | environ 4 s avec sorties courtes |
+| 28 en sortie 128 tokens | 28    | 0        | 11,74 s |
+| 29 en sortie 128 tokens | 28    | 1        | 11,81 s |
+| 35 en sortie 128 tokens | 28    | 7        | 11,80 s |
+| 42 en sortie 128 tokens | 28    | 14       | 11,72 s |
+
+Le premier HTTP 503 apparait donc a 29 requetes simultanees pour cette charge
+de 128 tokens. Les erreurs sont retournees apres environ 10,01 secondes, ce
+qui confirme l'application de `timeout queue 10s`. SGLang execute 7 requetes a
+la fois et HAProxy parvient a faire passer quatre vagues de 7 avant que le
+delai de file soit depasse. La 29e requete appartient a une cinquieme vague et
+expire.
+
+Un test plus lourd a egalement ete realise avec 30 generations forcees de 512
+tokens :
+
+```text
+7 reponses HTTP 200, en environ 11,7 secondes
+23 reponses HTTP 503, apres environ 10 secondes
+```
+
+Dans ce cas, les sept premieres generations occupent les slots plus longtemps
+que le delai maximal de file. Toutes les requetes en attente expirent donc
+avant qu'un slot ne se libere.
+
+La limite avant HTTP 503 n'est pas un nombre fixe independant de la charge :
+elle depend de la duree des generations. La protection effective observee est
+la combinaison de 7 slots actifs et d'une attente maximale de 10 secondes.
+Pour la charge de reference a 128 tokens, la capacite mesuree est de 28 appels
+simultanes sans erreur, avec apparition du premier HTTP 503 au 29e appel.
 
 La cle privee TLS reste un secret Compose. Le conteneur HAProxy assemble le
 certificat complet et la cle dans `/tmp/haproxy/sglang.pem` au demarrage ; ce
