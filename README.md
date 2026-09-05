@@ -174,31 +174,128 @@ for i in 1 2 3 4 5; do
 done
 ```
 
-Commande du test officiel SGLang (16 requetes, 512 tokens en entree, 128 en
-sortie, concurrence 7, 2 requetes de chauffe) :
+### Benchmark officiel SGLang depuis le conteneur QUL
 
-Cette commande est a executer dans le conteneur `sglang_qwen38-qul` :
+Le benchmark officiel mesure notamment le debit des requetes, les debits de
+tokens en entree et en sortie, la latence de bout en bout, le TTFT, le TPOT et
+l'ITL.
+
+Depuis l'hote, copier les certificats intermediaire et racine dans le conteneur
+`sglang_qwen38-qul` :
 
 ```bash
+podman cp docker/certs/opt_intranet_ca.crt \
+  sglang_qwen38-qul:/tmp/opt_intranet_ca.crt
+
+podman cp docker/certs/opt_root_ca.crt \
+  sglang_qwen38-qul:/tmp/opt_root_ca.crt
+```
+
+Ouvrir ensuite un shell dans le conteneur :
+
+```bash
+podman exec -it sglang_qwen38-qul bash
+```
+
+Dans le conteneur, creer un bundle qui conserve les autorites publiques du
+systeme et ajoute les autorites internes OPT :
+
+```bash
+cp /usr/lib/ssl/cert.pem /tmp/sglang-benchmark-ca.crt
+printf '\n' >> /tmp/sglang-benchmark-ca.crt
+cat /tmp/opt_intranet_ca.crt >> /tmp/sglang-benchmark-ca.crt
+printf '\n' >> /tmp/sglang-benchmark-ca.crt
+cat /tmp/opt_root_ca.crt >> /tmp/sglang-benchmark-ca.crt
+```
+
+Toujours dans le conteneur, lancer le benchmark (100 requetes, 512 tokens en
+entree, 128 en sortie, concurrence 7 et 5 requetes de chauffe) :
+
+```bash
+SSL_CERT_FILE=/tmp/sglang-benchmark-ca.crt \
+REQUESTS_CA_BUNDLE=/tmp/sglang-benchmark-ca.crt \
+HF_HUB_OFFLINE=1 \
 python3 -m sglang.benchmark.serving \
-  --backend sglang-oai-chat \
-  --base-url https://127.0.0.1:443 \
-  --dataset-name random \
+  --backend sglang \
+  --base-url https://sli-ia-gen-inf-1-qul.intranet.opt:4446 \
+  --ready-check-timeout-sec 0 \
+  --dataset-name random-ids \
+  --tokenize-prompt \
+  --random-range-ratio 1 \
   --model Qwen/Qwen3.8-27B-FP8 \
   --tokenizer Qwen/Qwen3.8-27B-FP8 \
   --random-input-len 512 \
   --random-output-len 128 \
-  --num-prompts 16 \
+  --num-prompts 100 \
   --max-concurrency 7 \
-  --warmup-requests 2 \
+  --warmup-requests 5 \
+  --output-file /tmp/sglang-benchmark.jsonl \
+  --output-details \
   --header "Authorization=Bearer $(cat /run/secrets/vllm_api_key)"
 ```
 
-Ce benchmark officiel n'a pas produit de debit exploitable dans cette
-configuration, car son client refuse le certificat autosigne HTTPS pendant le
-controle de disponibilite. Les valeurs de debit ci-dessus sont donc les
-mesures curl reussies ; elles ne constituent pas un debit soutenu sur une
-generation longue.
+Le fichier detaille est ecrit dans le conteneur sous
+`/tmp/sglang-benchmark.jsonl`.
+
+Le jeu `random-ids` et `HF_HUB_OFFLINE=1` evitent tout telechargement pendant
+le test. L'option `--ready-check-timeout-sec 0` est necessaire car le controle
+initial de `/v1/models` realise par cette version du benchmark ne transmet pas
+la cle API et provoque sinon un faux timeout. `SSL_CERT_FILE` est utilise par
+le client asynchrone, tandis que `REQUESTS_CA_BUNDLE` est requis par le client
+HTTP employe pour interroger `/server_info`.
+
+### Resultats de la campagne de charge 512/128
+
+La campagne suivante utilise 500 requetes par palier, avec exactement 512
+tokens en entree et 128 tokens en sortie. Les cinq paliers ont termine avec
+500 requetes reussies sur 500.
+
+| Concurrence | Requetes/s | Sortie tok/s | Total tok/s | TTFT median | E2E mediane | TPOT moyen |
+|------------:|-----------:|-------------:|------------:|------------:|------------:|-----------:|
+| 1           | 0,35       | 44,24        | 221,22      | 198 ms      | 2,75 s      | 20,08 ms   |
+| 4           | 1,14       | 146,52       | 732,59      | 510 ms      | 3,45 s      | 23,84 ms   |
+| 7           | 1,37       | 174,85       | 874,24      | 922 ms      | 3,68 s      | 22,57 ms   |
+| 12          | 1,36       | 174,61       | 873,04      | 4,57 s      | 7,33 s      | 21,79 ms   |
+| 16          | 1,37       | 174,77       | 873,83      | 8,22 s      | 10,99 s     | 21,79 ms   |
+
+Le debit maximal est atteint autour de la concurrence 7, avec environ 175
+tokens generes par seconde et 874 tokens par seconde en comptant l'entree et
+la sortie. Cela represente un gain de debit de generation de 3,95 par rapport
+au traitement sequentiel.
+
+Augmenter la concurrence de 7 a 12 ou 16 n'apporte plus de debit mesurable. En
+revanche, le TTFT median passe de 0,92 seconde a 4,57 puis 8,22 secondes. A la
+concurrence 16, la latence de bout en bout atteint 14,66 secondes au P99 et le
+TTFT atteint 11,89 secondes au P99. Les requetes supplementaires attendent
+donc essentiellement une place sans augmenter l'utilisation productive du
+GPU.
+
+Recommandations :
+
+- utiliser une concurrence de 4 pour une charge interactive, avec un TTFT
+  median proche de 510 ms et un debit de generation de 146,52 tokens/s ;
+- utiliser une concurrence maximale de 7 lorsque le debit global est
+  prioritaire, avec environ 174,85 tokens generes/s ;
+- eviter les concurrences 12 et 16 sans file d'attente externe, car elles
+  degradent fortement la latence sans augmenter le debit ;
+- fixer `--max-running-requests` a 7 et, si possible, limiter les interactions
+  prioritaires a 4 requetes simultanees au niveau applicatif.
+
+Les resultats detailles sont conserves dans le conteneur :
+
+```text
+/tmp/sglang-benchmark-c1.jsonl
+/tmp/sglang-benchmark-c4.jsonl
+/tmp/sglang-benchmark-c7.jsonl
+/tmp/sglang-benchmark-c12.jsonl
+/tmp/sglang-benchmark-c16.jsonl
+```
+
+Ces tests utilisent la meme graine et le cache n'a pas ete vide entre les
+paliers. Les paliers suivants peuvent donc beneficier du Radix Cache ou de
+HiCache. Une campagne completement froide doit utiliser `--flush-cache` ou une
+graine differente pour chaque palier. Cette reserve ne change pas le constat
+principal : le debit plafonne clairement a partir de la concurrence 7.
 
 
 ## Verifications fonctionnelles
