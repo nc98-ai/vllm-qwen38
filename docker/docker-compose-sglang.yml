@@ -39,7 +39,7 @@ services:
       - "${TENSOR_PARALLEL_SIZE}"
 
       - "--mem-fraction-static"
-      - "0.9"
+      - "0.8"
 
       - "--max-running-requests"
       - "7"

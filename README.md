@@ -126,24 +126,68 @@ systemctl --user stop sglang-qwen38.service
 
 ### Benchmarks
 
-Contexte du benchmark realise le 4 septembre 2026 :
+Contexte technique des evaluations realisees du 4 au 6 septembre 2026 :
 
-- GPU : NVIDIA A100-SXM4-80GB, 81920 MiB, pilote NVIDIA 595.71.05
-- RAM systeme : 166 GiB, sans swap
-- Image : `docker.io/lmsysorg/sglang:qwen38-27b`
-- SGLang : `0.0.0.dev0+qwen38.27b.g561c8f3`
-- Modele : `Qwen/Qwen3.8-27B-FP8`, revision `017b9c7af6b5689d5dd426a76e0bc077eb5ca20a`
-- Parallelisme tensoriel : `--tp-size 1`
-- Contexte maximal : `--context-length 65536`
-- Cache KV GPU : FP8 `e4m3`, 208927 tokens, environ 6,38 Go
-- HiCache : active avec `--enable-hierarchical-cache`, `--hicache-size 64` et
-  `--hicache-write-policy write_through`
-- HiCache RAM observee : 34,10 Go pour le KV host pool et 30,02 Go pour le
-  cache Mamba hierarchique
-- Memoire statique GPU : `--mem-fraction-static 0.9`
-- Requetes simultanees configurees : `--max-running-requests 64`, limitees en
-  pratique a 7 par le cache Mamba
-- Backend attention : `flashinfer`, prefilling par blocs de 2048 tokens
+#### Modele et logiciel
+
+- modele : `Qwen/Qwen3.8-27B-FP8`, modele dense de 27 milliards de parametres ;
+- quantification des poids : FP8, telle qu'indiquee par la variante publiee
+  `Qwen3.8-27B-FP8` ;
+- revision Hugging Face :
+  `017b9c7af6b5689d5dd426a76e0bc077eb5ca20a` ;
+- image : `docker.io/lmsysorg/sglang:qwen38-27b` ;
+- version SGLang : `0.0.0.dev0+qwen38.27b.g561c8f3`.
+
+#### Parametrage d'inference SGLang
+
+- parallelisme tensoriel : `--tp-size 1`, le modele s'execute donc sur une
+  seule carte GPU ;
+- contexte maximal : `--context-length 65536` tokens ;
+- backend d'attention : `--attention-backend flashinfer` ;
+- prefill decoupe en blocs de 2048 tokens avec
+  `--chunked-prefill-size 2048` ;
+- cache KV GPU quantifie en FP8 E4M3 avec
+  `--kv-cache-dtype fp8_e4m3` : capacite observee de 208927 tokens pour
+  environ 6,38 Go ;
+- fraction statique de memoire GPU : `--mem-fraction-static 0.9` ;
+- Radix Cache active par defaut ;
+- HiCache GPU vers RAM active avec `--enable-hierarchical-cache`,
+  `--hicache-size 64` et `--hicache-write-policy write_through` ;
+- consommation HiCache observee : 34,10 Go pour le KV host pool et 30,02 Go
+  pour le cache Mamba hierarchique ;
+- lors de la campagne de debit initiale, `--max-running-requests 64` etait
+  configure, mais le cache Mamba limitait la concurrence utile a 7. A la suite
+  des mesures, la configuration de production a ete ramenee a
+  `--max-running-requests 7` ;
+- analyse/reflexion Qwen desactivee avec
+  `--default-chat-template-kwargs '{"enable_thinking": false}'` ;
+- parseur de raisonnement disponible : `--reasoning-parser qwen3`, sans
+  activation du mode de reflexion pour ces benchmarks ;
+- parseur d'appels d'outils : `--tool-call-parser qwen3_coder` ;
+- mode agentique desactive : les benchmarks mesurent un appel d'inference
+  unique par requete, sans boucle d'appels au modele, sans execution d'outil et
+  sans reinjection d'un resultat d'outil. La disponibilite du parseur
+  `qwen3_coder` n'active pas a elle seule un comportement agentique.
+
+Ces valeurs decrivent les campagnes historiques du 4 au 6 septembre 2026. La
+configuration courante active desormais la reflexion et sa conservation entre
+les tours avec :
+
+```bash
+--default-chat-template-kwargs \
+  '{"enable_thinking": true, "preserve_thinking": true}'
+```
+
+#### Materiel
+
+- GPU : une NVIDIA A100-SXM4-80GB avec 81920 MiB de VRAM ;
+- pilote NVIDIA : `595.71.05` ;
+- CPU : Intel Xeon x86_64 a 2,20 GHz, 6 coeurs physiques et 12 threads
+  exposes a la machine virtuelle KVM ;
+- cache CPU : 192 Kio de L1 donnees, 192 Kio de L1 instructions, 6 Mio de L2
+  et 38,5 Mio de L3 ;
+- RAM systeme : 166 Gio, sans swap ;
+- topologie NUMA : un noeud NUMA.
 
 Les outils utilises sont `curl`, `jq`, `nvidia-smi`, Podman et le benchmark
 officiel SGLang `python3 -m sglang.benchmark.serving`. Les tests curl utilisent
@@ -243,6 +287,51 @@ initial de `/v1/models` realise par cette version du benchmark ne transmet pas
 la cle API et provoque sinon un faux timeout. `SSL_CERT_FILE` est utilise par
 le client asynchrone, tandis que `REQUESTS_CA_BUNDLE` est requis par le client
 HTTP employe pour interroger `/server_info`.
+
+### Benchmark avec reflexion active
+
+Le benchmark natif precedent utilise `--backend sglang` et
+`--tokenize-prompt` pour imposer des longueurs exactes. Il mesure efficacement
+le moteur, mais contourne le chat template et ne permet donc pas de mesurer le
+mode de reflexion Qwen.
+
+Pour evaluer la reflexion, utiliser l'API OpenAI Chat et transmettre
+explicitement `reasoning_effort`. Exemple avec le niveau `medium`, recommande
+pour comparer qualite et cout sans appliquer immediatement le niveau maximal :
+
+```bash
+SSL_CERT_FILE=/tmp/sglang-benchmark-ca.crt \
+REQUESTS_CA_BUNDLE=/tmp/sglang-benchmark-ca.crt \
+HF_HUB_OFFLINE=1 \
+python3 -m sglang.benchmark.serving \
+  --backend sglang-oai-chat \
+  --base-url https://sli-ia-gen-inf-1-qul.intranet.opt:4446 \
+  --ready-check-timeout-sec 0 \
+  --dataset-name random-ids \
+  --random-range-ratio 1 \
+  --model Qwen/Qwen3.8-27B-FP8 \
+  --tokenizer Qwen/Qwen3.8-27B-FP8 \
+  --random-input-len 512 \
+  --random-output-len 2048 \
+  --num-prompts 100 \
+  --max-concurrency 4 \
+  --warmup-requests 5 \
+  --extra-request-body '{"reasoning_effort":"medium"}' \
+  --output-file /tmp/sglang-benchmark-thinking-medium.jsonl \
+  --output-details \
+  --header "Authorization=Bearer $(cat /run/secrets/vllm_api_key)"
+```
+
+Le niveau peut ensuite etre remplace par `low` ou `xhigh` pour une campagne
+comparative. Il faut conserver le meme jeu de prompts, la meme graine et les
+memes limites de sortie entre les niveaux. Le nombre de tokens d'entree
+effectivement rapporte par le serveur doit etre controle : avec le backend
+OpenAI Chat, le decodage des IDs aleatoires et l'application du chat template
+peuvent faire varier la longueur reelle par rapport a `--random-input-len`.
+
+Le mode agentique reste hors du perimetre de ce benchmark : activer la
+reflexion n'execute pas automatiquement des outils et ne cree pas de boucle
+d'appels au modele.
 
 ### Resultats de la campagne de charge 512/128
 
